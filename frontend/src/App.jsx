@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ERPProvider, useERP } from './context/ERPContext';
 import { AppShell } from './components/layout/AppShell';
+import { SuperAdminShell } from './components/layout/SuperAdminShell';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { SuperAdminLoginScreen } from './components/auth/SuperAdminLoginScreen';
 import { ToastContainer } from './components/ui/ToastContainer';
@@ -16,6 +17,8 @@ import { ReportsPage } from './modules/reports/ReportsPage';
 import { StaffPage } from './modules/staff/StaffPage';
 import { SettingsPage } from './modules/settings/SettingsPage';
 import { ProfilePage } from './modules/profile/ProfilePage';
+import { PlatformDashboardPage } from './modules/superAdmin/PlatformDashboardPage';
+import { TenantManagementPage } from './modules/superAdmin/TenantManagementPage';
 
 function ModuleRoute({ moduleKey, element }) {
   const { currentUser, can } = useERP();
@@ -42,7 +45,26 @@ function ProtectedShell() {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
+  if (currentUser.isPlatformSuperAdmin) {
+    return <Navigate to="/sa/dashboard" replace />;
+  }
+
   return <AppShell />;
+}
+
+function SuperAdminProtectedShell() {
+  const { currentUser } = useERP();
+  const location = useLocation();
+
+  if (!currentUser) {
+    return <Navigate to="/sa/login" state={{ from: location }} replace />;
+  }
+
+  if (!currentUser.isPlatformSuperAdmin) {
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  return <SuperAdminShell />;
 }
 
 function PublicLoginRoute({ isSuperAdmin = false }) {
@@ -52,11 +74,18 @@ function PublicLoginRoute({ isSuperAdmin = false }) {
   if (currentUser) {
     const redirectFrom = location.state?.from?.pathname;
     const isAuthRoute = redirectFrom === '/login' || redirectFrom === '/sa/login';
-    const target = redirectFrom && !isAuthRoute ? redirectFrom : '/dashboard';
+    const defaultHome = currentUser.isPlatformSuperAdmin ? '/sa/dashboard' : '/dashboard';
+    const target = redirectFrom && !isAuthRoute ? redirectFrom : defaultHome;
     return <Navigate to={target} replace />;
   }
 
   return isSuperAdmin ? <SuperAdminLoginScreen /> : <LoginScreen />;
+}
+
+function FallbackRedirect() {
+  const { currentUser } = useERP();
+  if (!currentUser) return <Navigate to="/login" replace />;
+  return <Navigate to={currentUser.isPlatformSuperAdmin ? '/sa/dashboard' : '/dashboard'} replace />;
 }
 
 function ERPWorkspace() {
@@ -68,6 +97,15 @@ function ERPWorkspace() {
         <Route path="/login" element={<PublicLoginRoute />} />
         <Route path="/sa/login" element={<PublicLoginRoute isSuperAdmin />} />
 
+        {/* Platform Super Admin Portal */}
+        <Route path="/sa" element={<SuperAdminProtectedShell />}>
+          <Route index element={<Navigate to="/sa/dashboard" replace />} />
+          <Route path="dashboard" element={<PlatformDashboardPage />} />
+          <Route path="tenants" element={<TenantManagementPage />} />
+          <Route path="profile" element={<ProfilePage />} />
+        </Route>
+
+        {/* Store Tenant Workspace */}
         <Route element={<ProtectedShell />}>
           <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashboard" element={<ModuleRoute moduleKey="dashboard" element={<DashboardPage />} />} />
@@ -87,7 +125,7 @@ function ERPWorkspace() {
           <Route path="/profile" element={<ProfilePage />} />
         </Route>
 
-        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+        <Route path="*" element={<FallbackRedirect />} />
       </Routes>
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

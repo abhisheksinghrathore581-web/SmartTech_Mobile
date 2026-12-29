@@ -226,11 +226,23 @@ export const auditLogApi = createResourceApi('/audit-logs', {
   canDelete: false
 });
 
+export const superAdminApi = {
+  getOverview: () => apiClient.get('/sa/overview'),
+  listTenants: (params = {}) => apiClient.get('/sa/tenants', { params }),
+  createTenant: (payload) => apiClient.post('/sa/tenants', payload),
+  updateTenant: (id, payload) => apiClient.put(`/sa/tenants/${id}`, payload),
+  updateTenantStatus: (id, status) => apiClient.patch(`/sa/tenants/${id}/status`, { status }),
+  getTenantModules: (id) => apiClient.get(`/sa/tenants/${id}/modules`),
+  updateTenantRolePermissions: (tenantId, roleId, permissionIds) =>
+    apiClient.put(`/sa/tenants/${tenantId}/roles/${roleId}/permissions`, { permissionIds })
+};
+
 export const api = {
   client: apiClient,
   health: healthApi,
   dashboard: dashboardApi,
   auth: authApi,
+  sa: superAdminApi,
   tenant: tenantApi,
   tenantSettings: tenantSettingApi,
   roles: roleApi,

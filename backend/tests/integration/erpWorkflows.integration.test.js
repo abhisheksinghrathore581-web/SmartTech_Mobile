@@ -150,6 +150,48 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
         .set('Authorization', `Bearer ${superLoginRes.body.data.token}`)
         .send({ name: 'Super Admin Supplier', phone: '9811111111' });
       expect(superSuppliersRes.status).toBe(201);
+
+      // Platform Super Admin APIs (/api/sa/*) reject regular store Owner with 403
+      const ownerSaBlocked = await request(app)
+        .get('/api/sa/overview')
+        .set('Authorization', `Bearer ${ownerToken}`);
+      expect(ownerSaBlocked.status).toBe(403);
+
+      // Super Admin can view platform overview, list/create/update/suspend tenants, and inspect modules
+      const saToken = superLoginRes.body.data.token;
+      const saOverviewRes = await request(app)
+        .get('/api/sa/overview')
+        .set('Authorization', `Bearer ${saToken}`);
+      expect(saOverviewRes.status).toBe(200);
+      expect(saOverviewRes.body.data.metrics.activeTenants).toBe(1);
+
+      const newTenantRes = await request(app)
+        .post('/api/sa/tenants')
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({
+          businessName: 'City Mobile Hub',
+          ownerName: 'Amit Shah',
+          email: 'city@mobilehub.local',
+          phone: '9822222222',
+          state: 'Gujarat',
+          adminEmail: 'amit@mobilehub.local',
+          adminPassword: 'Password123!'
+        });
+      expect(newTenantRes.status).toBe(201);
+      const createdTenantId = newTenantRes.body.data._id;
+
+      const suspendRes = await request(app)
+        .patch(`/api/sa/tenants/${createdTenantId}/status`)
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({ status: 'suspended' });
+      expect(suspendRes.status).toBe(200);
+      expect(suspendRes.body.data.status).toBe('suspended');
+
+      const modulesRes = await request(app)
+        .get(`/api/sa/tenants/${createdTenantId}/modules`)
+        .set('Authorization', `Bearer ${saToken}`);
+      expect(modulesRes.status).toBe(200);
+      expect(modulesRes.body.data.roles.length).toBeGreaterThanOrEqual(6);
     }
 
     // Authenticated user can view and edit own profile and change password

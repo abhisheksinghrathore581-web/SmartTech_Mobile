@@ -10,6 +10,9 @@ export const MODULE_ROUTES = {
   staff: '/staff',
   settings: '/settings',
   profile: '/profile',
+  sa_dashboard: '/sa/dashboard',
+  sa_tenants: '/sa/tenants',
+  sa_profile: '/sa/profile',
 };
 
 const PATH_TO_MODULE = Object.entries(MODULE_ROUTES).reduce((acc, [key, path]) => {
@@ -39,6 +42,9 @@ export function getModulePath(moduleKey, intent = null) {
 export function getModuleKeyFromPath(pathname = '') {
   const clean = String(pathname).toLowerCase().replace(/\/+$/, '') || '/';
   if (clean === '/' || clean === '/login' || clean === '/sa/login') return 'dashboard';
+  if (clean === '/sa/dashboard') return 'sa_dashboard';
+  if (clean === '/sa/tenants') return 'sa_tenants';
+  if (clean === '/sa/profile') return 'sa_profile';
   if (clean === '/profile') return 'profile';
 
   const firstSegment = `/${clean.split('/').filter(Boolean)[0] || ''}`;

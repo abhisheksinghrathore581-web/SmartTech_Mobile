@@ -11,6 +11,7 @@ const notFoundHandler = require('./middlewares/notFound.middleware');
 const errorHandler = require('./middlewares/error.middleware');
 
 const authRoutes = require('./routes/auth.routes');
+const superAdminRoutes = require('./routes/superAdmin.routes');
 const dashboardRoutes = require('./routes/dashboard.routes');
 const tenantRoutes = require('./routes/tenant.routes');
 const tenantSettingRoutes = require('./routes/tenantSetting.routes');
@@ -61,6 +62,7 @@ app.get(`${appConfig.apiPrefix}/health`, (_req, res) => {
 });
 
 app.use(`${appConfig.apiPrefix}/auth`, authRoutes);
+app.use(`${appConfig.apiPrefix}/sa`, superAdminRoutes);
 app.use(`${appConfig.apiPrefix}/dashboard`, dashboardRoutes);
 app.use(`${appConfig.apiPrefix}/tenant`, tenantRoutes);
 app.use(`${appConfig.apiPrefix}/tenant-settings`, tenantSettingRoutes);

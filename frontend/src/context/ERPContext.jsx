@@ -175,7 +175,9 @@ export function ERPProvider({ children }) {
               backendAuthenticated: true
             };
             setCurrentUser(mappedUser);
-            await refreshDashboard();
+            if (!mappedUser.isPlatformSuperAdmin) {
+              await refreshDashboard();
+            }
           }
         } catch (err) {
           if (!active) return;
@@ -267,13 +269,14 @@ export function ERPProvider({ children }) {
           setBackendHealth('online');
           setCurrentUser(authenticatedUser);
           const redirectFrom = location.state?.from?.pathname;
-          const target =
-            redirectFrom && redirectFrom !== '/login' && redirectFrom !== '/sa/login'
-              ? redirectFrom
-              : '/dashboard';
+          const isAuthRoute = redirectFrom === '/login' || redirectFrom === '/sa/login';
+          const defaultHome = authenticatedUser.isPlatformSuperAdmin ? '/sa/dashboard' : '/dashboard';
+          const target = redirectFrom && !isAuthRoute ? redirectFrom : defaultHome;
           routerNavigate(target, { replace: true });
           notify(`Signed in as ${authenticatedUser.email} (${authenticatedUser.role})`);
-          await refreshDashboard();
+          if (!authenticatedUser.isPlatformSuperAdmin) {
+            await refreshDashboard();
+          }
           return { ok: true };
         }
         return { ok: false, error: 'Invalid response from authentication server.' };
@@ -1194,6 +1197,7 @@ export function ERPProvider({ children }) {
       toasts,
       confirmState,
       navigate,
+      routerNavigate,
       clearIntent,
       can,
       login,
@@ -1238,6 +1242,7 @@ export function ERPProvider({ children }) {
       toasts,
       confirmState,
       navigate,
+      routerNavigate,
       clearIntent,
       can,
       login,
