@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { BrandLogo } from '../ui/BrandLogo';
+import { Footer } from '../ui/Footer';
 
 const HIGHLIGHTS = [
   {
@@ -63,13 +64,12 @@ export function LoginScreen() {
       className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[12px] font-medium border transition-colors cursor-pointer bg-white/5 border-white/10 text-slate-200 hover:bg-white/10"
     >
       <span
-        className={`w-2 h-2 rounded-full ${
-          backendHealth === 'online'
-            ? 'bg-emerald-400'
-            : backendHealth === 'offline'
-              ? 'bg-red-400'
-              : 'bg-amber-400 animate-pulse'
-        }`}
+        className={`w-2 h-2 rounded-full ${backendHealth === 'online'
+          ? 'bg-emerald-400'
+          : backendHealth === 'offline'
+            ? 'bg-red-400'
+            : 'bg-amber-400 animate-pulse'
+          }`}
       />
       <span>
         {backendHealth === 'online'
@@ -161,13 +161,12 @@ export function LoginScreen() {
           </div>
           <div className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium border border-slate-200 bg-slate-50 text-slate-700">
             <span
-              className={`w-2 h-2 rounded-full ${
-                backendHealth === 'online'
-                  ? 'bg-emerald-500'
-                  : backendHealth === 'offline'
-                    ? 'bg-red-500'
-                    : 'bg-amber-500 animate-pulse'
-              }`}
+              className={`w-2 h-2 rounded-full ${backendHealth === 'online'
+                ? 'bg-emerald-500'
+                : backendHealth === 'offline'
+                  ? 'bg-red-500'
+                  : 'bg-amber-500 animate-pulse'
+                }`}
             />
             {backendHealth === 'online' ? 'API Connected' : backendHealth === 'offline' ? 'API Offline' : 'Checking'}
           </div>
@@ -247,6 +246,8 @@ export function LoginScreen() {
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
+
+          <Footer variant="inline" />
         </div>
 
         {/* Bottom Panel Footer */}

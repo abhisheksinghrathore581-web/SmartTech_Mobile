@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { BrandLogo } from '../ui/BrandLogo';
+import { Footer } from '../ui/Footer';
 import { getInitials } from '../../utils/format';
 
 export const NAV_ITEMS = [
@@ -230,6 +231,9 @@ export function AppShell({ children }) {
 
         {/* Full-Width ERP Workspace */}
         <main className="flex-1 w-full px-4 sm:px-5 py-4">{children}</main>
+
+        {/* Fixed Module Footer */}
+        <Footer className="sticky bottom-0 z-30" />
       </div>
     </div>
   );
