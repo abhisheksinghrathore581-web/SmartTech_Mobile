@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Save, Download, RefreshCw } from 'lucide-react';
+import { Save, Download, RefreshCw, Building2, ReceiptText, Database } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
 import { INDIAN_STATES } from '../../utils/format';
 import { isValidGSTIN } from '../../utils/gst';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusText } from '../../components/ui/StatusText';
+import { SkeletonBlock } from '../../components/ui/Skeleton';
+import { Select } from '../../components/ui/Select';
 
 const CURRENCY_OPTIONS = ['INR', 'USD', 'EUR', 'GBP', 'AED'];
 const TIMEZONE_OPTIONS = ['Asia/Kolkata', 'UTC', 'Asia/Dubai', 'Asia/Singapore'];
@@ -202,7 +204,29 @@ export function SettingsPage() {
         </div>
       )}
 
-      <form onSubmit={handleSave} className="space-y-5 max-w-4xl">
+      {loading && !tenantForm.businessName ? (
+        <div className="space-y-5 w-full">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+            <SkeletonBlock className="h-5 w-48 rounded" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <SkeletonBlock className="h-10 w-full rounded-lg" />
+              <SkeletonBlock className="h-10 w-full rounded-lg" />
+              <SkeletonBlock className="h-10 w-full rounded-lg" />
+              <SkeletonBlock className="h-10 w-full rounded-lg" />
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+            <SkeletonBlock className="h-5 w-44 rounded" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <SkeletonBlock className="h-10 w-full rounded-lg" />
+              <SkeletonBlock className="h-10 w-full rounded-lg" />
+              <SkeletonBlock className="h-10 w-full rounded-lg" />
+              <SkeletonBlock className="h-10 w-full rounded-lg" />
+            </div>
+          </div>
+        </div>
+      ) : (
+      <form onSubmit={handleSave} className="space-y-5 w-full">
         {formError && (
           <div className="text-[13px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
             {formError}
@@ -210,50 +234,53 @@ export function SettingsPage() {
         )}
 
         {/* Business Details */}
-        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-[15px] font-semibold text-slate-900">Store Profile &amp; GST Details</h2>
+        <section className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-4.5 h-4.5 text-[#2563EB]" />
+              <h2 className="text-[15.5px] font-semibold text-slate-900">Store Profile &amp; GST Details</h2>
+            </div>
             <StatusText status={tenantForm.status} />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Business / Shop Name *</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Business / Shop Name *</label>
               <input
                 disabled={!canEdit || loading}
                 type="text"
                 value={tenantForm.businessName}
                 onChange={(e) => setTenantForm({ ...tenantForm, businessName: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Owner Name *</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Owner Name *</label>
               <input
                 disabled={!canEdit || loading}
                 type="text"
                 value={tenantForm.ownerName}
                 onChange={(e) => setTenantForm({ ...tenantForm, ownerName: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">GSTIN</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">GSTIN</label>
               <input
                 disabled={!canEdit || loading}
                 type="text"
                 value={tenantForm.gstin}
                 onChange={(e) => setTenantForm({ ...tenantForm, gstin: e.target.value.toUpperCase() })}
                 placeholder="24AABCS1429B1Z5"
-                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Home State (for CGST/SGST vs IGST)</label>
-              <select
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Home State (for CGST/SGST vs IGST)</label>
+              <Select
                 disabled={!canEdit || loading}
                 value={tenantForm.state}
                 onChange={(e) => setTenantForm({ ...tenantForm, state: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white"
               >
                 {INDIAN_STATES.map((s) => (
                   <option key={s.code} value={s.name}>
@@ -263,118 +290,121 @@ export function SettingsPage() {
                 {!INDIAN_STATES.some((s) => s.name === tenantForm.state) && tenantForm.state && (
                   <option value={tenantForm.state}>{tenantForm.state}</option>
                 )}
-              </select>
+              </Select>
               {selectedStateCode && (
                 <p className="mt-1 text-[11px] text-slate-400">GST State Code: {selectedStateCode}</p>
               )}
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Store Address</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Store Address</label>
               <input
                 disabled={!canEdit || loading}
                 type="text"
                 value={tenantForm.address}
                 onChange={(e) => setTenantForm({ ...tenantForm, address: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone *</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Phone *</label>
               <input
                 disabled={!canEdit || loading}
                 type="text"
                 value={tenantForm.phone}
                 onChange={(e) => setTenantForm({ ...tenantForm, phone: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Store Email *</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Store Email *</label>
               <input
                 disabled={!canEdit || loading}
                 type="email"
                 value={tenantForm.email}
                 onChange={(e) => setTenantForm({ ...tenantForm, email: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>
           </div>
         </section>
 
         {/* Regional, Invoice & Tax Configuration */}
-        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <h2 className="text-[15px] font-semibold text-slate-900">Invoice &amp; Tax Settings</h2>
+        <section className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 space-y-4">
+          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+            <ReceiptText className="w-4.5 h-4.5 text-[#2563EB]" />
+            <h2 className="text-[15.5px] font-semibold text-slate-900">Invoice &amp; Tax Settings</h2>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Invoice Prefix *</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Invoice Prefix *</label>
               <input
                 disabled={!canEdit || loading}
                 type="text"
                 value={settingForm.invoicePrefix}
                 onChange={(e) => setSettingForm({ ...settingForm, invoicePrefix: e.target.value.toUpperCase() })}
-                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Currency</label>
-              <select
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Currency</label>
+              <Select
                 disabled={!canEdit || loading}
                 value={settingForm.currency}
                 onChange={(e) => setSettingForm({ ...settingForm, currency: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white"
               >
                 {CURRENCY_OPTIONS.map((cur) => (
                   <option key={cur} value={cur}>{cur}</option>
                 ))}
-              </select>
+              </Select>
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Date Format</label>
-              <select
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Date Format</label>
+              <Select
                 disabled={!canEdit || loading}
                 value={settingForm.dateFormat}
                 onChange={(e) => setSettingForm({ ...settingForm, dateFormat: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white"
               >
                 {DATE_FORMAT_OPTIONS.map((df) => (
                   <option key={df} value={df}>{df}</option>
                 ))}
-              </select>
+              </Select>
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Timezone</label>
-              <select
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Timezone</label>
+              <Select
                 disabled={!canEdit || loading}
                 value={settingForm.timezone}
                 onChange={(e) => setSettingForm({ ...settingForm, timezone: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white"
               >
                 {TIMEZONE_OPTIONS.map((tz) => (
                   <option key={tz} value={tz}>{tz}</option>
                 ))}
-              </select>
+              </Select>
             </div>
-            <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-2">
+            <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-2.5 pt-1">
               <input
                 id="gstEnabled"
                 type="checkbox"
                 disabled={!canEdit || loading}
                 checked={Boolean(settingForm.gstEnabled)}
                 onChange={(e) => setSettingForm({ ...settingForm, gstEnabled: e.target.checked })}
-                className="rounded border-slate-300"
+                className="w-4 h-4 accent-[#2563EB] rounded border-slate-300 cursor-pointer"
               />
-              <label htmlFor="gstEnabled" className="text-[13px] text-slate-700">
+              <label htmlFor="gstEnabled" className="text-[13.5px] text-slate-700 cursor-pointer">
                 Enable GST tax calculation on purchases and sales invoices
               </label>
             </div>
             <div className="sm:col-span-2 lg:col-span-4">
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Invoice Terms &amp; Conditions</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Invoice Terms &amp; Conditions</label>
               <textarea
                 disabled={!canEdit || loading}
                 rows={4}
                 value={settingForm.invoiceTerms}
                 onChange={(e) => setSettingForm({ ...settingForm, invoiceTerms: e.target.value })}
-                className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+                className="w-full px-3 py-2.5 text-[13.5px] border border-slate-300 rounded-lg disabled:bg-slate-50"
                 placeholder="Warranty, return, and billing terms displayed on printed tax invoices..."
               />
             </div>
@@ -385,7 +415,7 @@ export function SettingsPage() {
               <button
                 type="submit"
                 disabled={saving || loading}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-1.5 px-5 min-h-[42px] w-full sm:w-auto text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
               >
                 <Save className="w-4 h-4" />
                 {saving ? 'Saving...' : 'Save Store Settings'}
@@ -395,9 +425,12 @@ export function SettingsPage() {
         </section>
 
         {/* Database & Export */}
-        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-          <h2 className="text-[15px] font-semibold text-slate-900">Store Configuration Export</h2>
-          <p className="text-[12.5px] text-slate-500">
+        <section className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 space-y-3">
+          <div className="flex items-center gap-2">
+            <Database className="w-4.5 h-4.5 text-slate-700" />
+            <h2 className="text-[15.5px] font-semibold text-slate-900">Store Configuration Export</h2>
+          </div>
+          <p className="text-[13px] text-slate-500">
             Store profile and settings are persisted directly in MongoDB (`Tenant` and `TenantSetting`). Download a JSON snapshot of your active store configuration below.
           </p>
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -405,7 +438,7 @@ export function SettingsPage() {
               type="button"
               onClick={exportConfigSnapshot}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60 transition-colors"
             >
               <Download className="w-4 h-4" />
               Export Store Config JSON
@@ -413,6 +446,7 @@ export function SettingsPage() {
           </div>
         </section>
       </form>
+      )}
     </div>
   );
 }

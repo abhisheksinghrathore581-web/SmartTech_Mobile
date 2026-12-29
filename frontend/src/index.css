@@ -5,20 +5,50 @@
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+:root {
+  --erp-primary: #2563EB;
+  --erp-primary-hover: #1D4ED8;
+  --erp-primary-soft: #EFF6FF;
+  --erp-bg-main: #F8FAFC;
+  --erp-bg-secondary: #F1F5F9;
+  --erp-surface: #FFFFFF;
+  --erp-sidebar-bg: #0F172A;
+  --erp-text-primary: #0F172A;
+  --erp-text-secondary: #475569;
+  --erp-text-muted: #64748B;
+  --erp-border: #E2E8F0;
+  --erp-border-strong: #CBD5E1;
+  --erp-success: #16A34A;
+  --erp-warning: #D97706;
+  --erp-danger: #DC2626;
+  --erp-info: #0284C7;
+  --erp-radius-sm: 0.5rem;
+  --erp-radius-md: 0.75rem;
+  --erp-radius-lg: 1rem;
+  --erp-shadow-xs: 0 1px 2px 0 rgb(15 23 42 / 0.04);
+  --erp-shadow-sm: 0 1px 3px 0 rgb(15 23 42 / 0.06), 0 1px 2px -1px rgb(15 23 42 / 0.04);
+  --erp-shadow-md: 0 10px 25px -5px rgb(15 23 42 / 0.08), 0 4px 10px -6px rgb(15 23 42 / 0.05);
+  --erp-duration-fast: 150ms;
+  --erp-duration-base: 220ms;
+  --erp-focus-ring: 0 0 0 3px rgb(37 99 235 / 0.16);
+}
+
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #F4F6F9;
-    color: #0F172A;
-    font-size: 13.5px;
-    line-height: 1.45;
+    background-color: var(--erp-bg-main);
+    color: var(--erp-text-primary);
+    font-size: 14px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
   }
 
   h1, h2, h3, h4 {
     letter-spacing: -0.02em;
+    color: var(--erp-text-primary);
   }
 
   button,
@@ -28,21 +58,113 @@
   textarea {
     font-family: inherit;
   }
+
+  :focus-visible {
+    outline: 2px solid var(--erp-primary);
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+    border-color: var(--erp-primary);
+    box-shadow: var(--erp-focus-ring);
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-* {
+/* Hide visible scrollbars across all modules while preserving scrolling */
+*,
+html,
+body,
+.erp-scrollbar,
+.no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
 
-*::-webkit-scrollbar {
+*::-webkit-scrollbar,
+.erp-scrollbar::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
   display: none;
   width: 0;
   height: 0;
+}
+
+/* Restrained Enterprise Motion System */
+@keyframes erpPageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes erpFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes erpModalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes erpDrawerLeft {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes erpToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.erp-page-enter {
+  animation: erpPageEnter var(--erp-duration-base) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.erp-fade-in {
+  animation: erpFadeIn var(--erp-duration-fast) ease-out both;
+}
+
+.erp-modal-enter {
+  animation: erpModalEnter var(--erp-duration-base) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.erp-drawer-enter {
+  animation: erpDrawerLeft var(--erp-duration-base) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.erp-toast-enter {
+  animation: erpToastIn var(--erp-duration-fast) cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Clean A4 Invoice Print Fallback (when pressing Ctrl+P) */
@@ -95,9 +217,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

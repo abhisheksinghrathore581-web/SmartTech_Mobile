@@ -8,6 +8,7 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { DataTable } from '../../components/ui/DataTable';
 import { Modal } from '../../components/ui/Modal';
 import { StatusText } from '../../components/ui/StatusText';
+import { Select } from '../../components/ui/Select';
 
 const CATEGORY_TYPE_LABELS = {
   smartphone: 'Smartphone',
@@ -429,20 +430,20 @@ export function MasterDataPage() {
           <button
             type="button"
             onClick={() => openEdit(row)}
-            className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+            className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 transition-colors cursor-pointer"
             title="Edit"
           >
-            <Pencil className="w-3.5 h-3.5" />
+            <Pencil className="w-4 h-4" />
           </button>
         )}
         {canDelete && (
           <button
             type="button"
             onClick={() => handleDelete(collection, row, label)}
-            className="p-1.5 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+            className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
             title="Delete"
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="w-4 h-4" />
           </button>
         )}
       </div>
@@ -474,24 +475,24 @@ export function MasterDataPage() {
         activeTab={tab}
         onTabChange={setTab}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={loadMasterData}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
             </button>
             {canCreate && (
               <button
                 type="button"
                 onClick={openNew}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer"
+                className="min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-2xs transition-colors cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                {addLabels[tab]}
+                <span>{addLabels[tab]}</span>
               </button>
             )}
           </div>
@@ -514,6 +515,7 @@ export function MasterDataPage() {
       {tab === 'products' && (
         <DataTable
           data={productsEnriched}
+          loading={loading}
           searchPlaceholder="Search product, SKU, variant, HSN..."
           searchKeys={['name', 'sku', 'variant', 'brandName', 'categoryName', 'hsn']}
           filters={[
@@ -603,6 +605,7 @@ export function MasterDataPage() {
       {tab === 'brands' && (
         <DataTable
           data={brands}
+          loading={loading}
           searchPlaceholder="Search brands..."
           searchKeys={['name', 'origin', 'supportContact']}
           emptyTitle={loading ? 'Loading brands...' : 'No brands found'}
@@ -636,6 +639,7 @@ export function MasterDataPage() {
       {tab === 'categories' && (
         <DataTable
           data={categories}
+          loading={loading}
           searchPlaceholder="Search categories..."
           searchKeys={['name', 'type', 'defaultHsn']}
           emptyTitle={loading ? 'Loading categories...' : 'No categories found'}
@@ -663,6 +667,7 @@ export function MasterDataPage() {
       {tab === 'customers' && (
         <DataTable
           data={customers}
+          loading={loading}
           searchPlaceholder="Search customer, phone, GSTIN, state..."
           searchKeys={['name', 'phone', 'gstin', 'state', 'address', 'customerType']}
           filters={[
@@ -713,6 +718,7 @@ export function MasterDataPage() {
       {tab === 'suppliers' && (
         <DataTable
           data={suppliers}
+          loading={loading}
           searchPlaceholder="Search supplier, contact, phone, GSTIN, state..."
           searchKeys={['name', 'contactPerson', 'phone', 'gstin', 'state']}
           emptyTitle={loading ? 'Loading suppliers...' : 'No suppliers found'}
@@ -823,23 +829,23 @@ export function MasterDataPage() {
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Brand *</label>
-                <select
+                <Select
                   value={form.brandId || ''}
                   onChange={(e) => setForm({ ...form, brandId: e.target.value })}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1D4ED8]"
+                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">-- Select Brand --</option>
                   {brands.map((b) => (
                     <option key={b.id} value={b.id}>{b.name}</option>
                   ))}
-                </select>
+                </Select>
                 {brands.length === 0 && (
                   <p className="mt-1 text-[11px] text-amber-700">Create a brand first in the Brands tab.</p>
                 )}
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Category *</label>
-                <select
+                <Select
                   value={form.categoryId || ''}
                   onChange={(e) => {
                     const cat = categories.find((c) => c.id === e.target.value);
@@ -851,13 +857,13 @@ export function MasterDataPage() {
                       trackImei: cat ? Boolean(cat.trackImei) : form.trackImei,
                     });
                   }}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1D4ED8]"
+                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">-- Select Category --</option>
                   {categories.map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
-                </select>
+                </Select>
                 {categories.length === 0 && (
                   <p className="mt-1 text-[11px] text-amber-700">Create a category first in the Categories tab.</p>
                 )}
@@ -873,15 +879,15 @@ export function MasterDataPage() {
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">GST Rate (%)</label>
-                <select
+                <Select
                   value={form.gstRate ?? 18}
                   onChange={(e) => setForm({ ...form, gstRate: Number(e.target.value) })}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
                   {[0, 5, 12, 18, 28].map((r) => (
                     <option key={r} value={r}>{r}%</option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Purchase Price (Excl. GST) *</label>
@@ -1032,15 +1038,15 @@ export function MasterDataPage() {
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Type</label>
-                <select
+                <Select
                   value={form.type || 'accessory'}
                   onChange={(e) => setForm({ ...form, type: e.target.value })}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
                   {Object.entries(CATEGORY_TYPE_LABELS).map(([value, label]) => (
                     <option key={value} value={value}>{label}</option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Default HSN</label>
@@ -1053,15 +1059,15 @@ export function MasterDataPage() {
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Default GST (%)</label>
-                <select
+                <Select
                   value={form.defaultGst ?? 18}
                   onChange={(e) => setForm({ ...form, defaultGst: Number(e.target.value) })}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
                   {[0, 5, 12, 18, 28].map((r) => (
                     <option key={r} value={r}>{r}%</option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div className="flex items-center gap-2 pt-5">
                 <input
@@ -1129,15 +1135,15 @@ export function MasterDataPage() {
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">State (GST Supply Code)</label>
-                <select
+                <Select
                   value={form.stateCode || defaultState.code}
                   onChange={(e) => setForm({ ...form, stateCode: e.target.value })}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
                   {INDIAN_STATES.map((s) => (
                     <option key={s.code} value={s.code}>{s.name} ({s.code})</option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Address</label>
@@ -1151,15 +1157,15 @@ export function MasterDataPage() {
               {tab === 'customers' ? (
                 <div>
                   <label className="block text-[12px] font-medium text-slate-700 mb-1">Customer Type</label>
-                  <select
+                  <Select
                     value={form.customerType || 'retail'}
                     onChange={(e) => setForm({ ...form, customerType: e.target.value })}
-                    className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                    className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                   >
                     {Object.entries(CUSTOMER_TYPE_LABELS).map(([value, label]) => (
                       <option key={value} value={value}>{label}</option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               ) : (
                 <div>

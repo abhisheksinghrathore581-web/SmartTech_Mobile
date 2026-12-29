@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutGrid,
@@ -32,27 +32,51 @@ export function SuperAdminShell() {
       ? 'My Profile'
       : 'Dashboard';
 
+  useEffect(() => {
+    if (!mobileOpen && !userMenuOpen) return;
+    if (mobileOpen) {
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      const handleKey = (e) => {
+        if (e.key === 'Escape') {
+          setMobileOpen(false);
+          setUserMenuOpen(false);
+        }
+      };
+      window.addEventListener('keydown', handleKey);
+      return () => {
+        document.body.style.overflow = prevOverflow;
+        window.removeEventListener('keydown', handleKey);
+      };
+    }
+    const handleKey = (e) => {
+      if (e.key === 'Escape') setUserMenuOpen(false);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [mobileOpen, userMenuOpen]);
+
   const sidebarContent = (isMobile = false) => {
     const isNarrow = collapsed && !isMobile;
     return (
-      <div className="flex flex-col h-full bg-white border-r border-slate-200 select-none">
+      <div className="flex flex-col h-full bg-[#0F172A] text-slate-200 select-none overflow-hidden border-r border-slate-800/80">
         {/* Top Brand Block */}
         <div
-          className={`h-[64px] flex items-center border-b border-slate-100 shrink-0 ${
+          className={`h-[64px] flex items-center border-b border-slate-800/90 shrink-0 ${
             isNarrow ? 'justify-center px-2' : 'justify-between px-4'
           }`}
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-slate-900 text-white text-[13px] font-bold flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-lg bg-[#2563EB] text-white text-[13px] font-bold flex items-center justify-center shrink-0 shadow-xs shadow-blue-600/25">
               SA
             </div>
             {!isNarrow && (
               <div className="min-w-0 leading-tight">
-                <div className="text-[13.5px] font-bold tracking-tight text-slate-900 truncate">
-                  SMARTTECH ERP
+                <div className="text-[14px] font-bold tracking-tight text-white truncate">
+                  SmartTech ERP
                 </div>
-                <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase mt-0.5">
-                  SUPER ADMIN
+                <div className="text-[10.5px] font-semibold tracking-wider text-blue-300 uppercase mt-0.5">
+                  Super Admin
                 </div>
               </div>
             )}
@@ -61,7 +85,7 @@ export function SuperAdminShell() {
             <button
               type="button"
               onClick={() => setMobileOpen(false)}
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
               aria-label="Close navigation menu"
             >
               <X className="w-5 h-5" />
@@ -69,8 +93,8 @@ export function SuperAdminShell() {
           )}
         </div>
 
-        {/* Minimal 2-item Navigation */}
-        <nav className="flex-1 p-3 space-y-1.5">
+        {/* Navigation */}
+        <nav aria-label="Super Admin navigation" className="flex-1 p-3 space-y-1.5">
           {SA_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
@@ -80,18 +104,18 @@ export function SuperAdminShell() {
                 onClick={() => setMobileOpen(false)}
                 title={isNarrow ? item.label : undefined}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 rounded-lg text-[13.5px] transition-colors ${
+                  `min-h-[42px] flex items-center gap-3 rounded-lg text-[13.5px] font-semibold transition-all duration-150 ${
                     isNarrow ? 'justify-center px-2 py-2.5' : 'px-3.5 py-2.5'
                   } ${
                     isActive
-                      ? 'bg-slate-100 text-slate-900 font-semibold'
-                      : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
+                      ? 'bg-[#2563EB] text-white shadow-sm shadow-blue-950/40'
+                      : 'text-slate-300 hover:bg-slate-800/90 hover:text-white'
                   }`
                 }
               >
                 {({ isActive }) => (
                   <>
-                    <Icon className={`w-[18px] h-[18px] shrink-0 ${isActive ? 'text-slate-900' : 'text-slate-500'}`} />
+                    <Icon className={`w-[18px] h-[18px] shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
                     {!isNarrow && <span className="truncate">{item.label}</span>}
                   </>
                 )}
@@ -99,16 +123,25 @@ export function SuperAdminShell() {
             );
           })}
         </nav>
+
+        {!isNarrow && (
+          <div className="p-3 border-t border-slate-800/90">
+            <div className="px-3 py-2 rounded-lg bg-slate-800/70 border border-slate-700/60">
+              <div className="text-[12.5px] font-semibold text-white">Platform Console</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">Tenant-Independent Scope</div>
+            </div>
+          </div>
+        )}
       </div>
     );
   };
 
   return (
     <div className="no-print min-h-screen flex bg-[#F8FAFC]">
-      {/* Desktop Light Sidebar */}
+      {/* Desktop Sidebar */}
       <aside
-        className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-[width] duration-150 ${
-          collapsed ? 'w-[68px]' : 'w-[248px]'
+        className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-[width] duration-200 ${
+          collapsed ? 'w-[72px]' : 'w-[256px]'
         }`}
       >
         {sidebarContent(false)}
@@ -117,8 +150,11 @@ export function SuperAdminShell() {
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMobileOpen(false)} />
-          <aside className="relative w-[256px] max-w-[85vw] h-full z-10 shadow-xl">
+          <div
+            className="fixed inset-0 bg-slate-900/55 backdrop-blur-[1px] erp-fade-in"
+            onClick={() => setMobileOpen(false)}
+          />
+          <aside className="relative w-[268px] max-w-[85vw] h-full z-10 shadow-2xl erp-drawer-enter">
             {sidebarContent(true)}
           </aside>
         </div>
@@ -127,7 +163,7 @@ export function SuperAdminShell() {
       {/* Main Content Column */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-[64px] bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
+        <header className="sticky top-0 z-30 h-[64px] bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -138,16 +174,16 @@ export function SuperAdminShell() {
                   setCollapsed((c) => !c);
                 }
               }}
-              className="p-1.5 rounded-md text-slate-600 hover:bg-slate-100 cursor-pointer"
+              className="min-w-[40px] min-h-[40px] -ml-1.5 flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
               aria-label="Toggle sidebar"
             >
-              <Menu className="w-4.5 h-4.5" />
+              <Menu className="w-5 h-5" />
             </button>
 
-            <div className="flex items-center gap-2 text-[13.5px] min-w-0">
-              <span className="text-slate-500 font-medium">Platform</span>
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span className="font-semibold text-slate-900 truncate">{breadcrumbLabel}</span>
+            <div className="flex items-center gap-1.5 sm:gap-2 text-[13.5px] sm:text-[14px] min-w-0">
+              <span className="text-slate-400 font-medium">Platform</span>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+              <span className="font-bold text-slate-900 truncate">{breadcrumbLabel}</span>
             </div>
           </div>
 
@@ -156,13 +192,15 @@ export function SuperAdminShell() {
             <button
               type="button"
               onClick={() => setUserMenuOpen((o) => !o)}
-              className="flex items-center gap-2.5 pl-1.5 pr-2.5 py-1 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+              aria-expanded={userMenuOpen}
+              aria-haspopup="menu"
+              className="min-h-[38px] flex items-center gap-2.5 pl-1.5 pr-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 transition-colors cursor-pointer"
             >
-              <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 text-[11.5px] font-bold flex items-center justify-center shrink-0">
+              <div className="w-7.5 h-7.5 rounded-md bg-[#0F172A] text-white text-[11.5px] font-bold flex items-center justify-center shrink-0">
                 {getInitials(currentUser?.name || 'System SuperAdmin')}
               </div>
               <div className="hidden sm:block text-left leading-tight">
-                <div className="text-[13px] font-semibold text-slate-900 whitespace-nowrap">
+                <div className="text-[12.5px] font-semibold text-slate-900 whitespace-nowrap">
                   System SuperAdmin
                 </div>
                 <div className="text-[11px] text-slate-500 whitespace-nowrap">
@@ -175,21 +213,25 @@ export function SuperAdminShell() {
             {userMenuOpen && (
               <>
                 <div className="fixed inset-0 z-10" onClick={() => setUserMenuOpen(false)} />
-                <div className="absolute right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-lg shadow-lg z-20 py-1.5">
-                  <div className="px-3 py-2 border-b border-slate-100">
-                    <div className="text-[12.5px] font-semibold text-slate-900 truncate">
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-xl shadow-lg shadow-slate-900/10 z-20 py-1.5 erp-modal-enter"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-slate-100">
+                    <div className="text-[13px] font-semibold text-slate-900 truncate">
                       {currentUser?.email}
                     </div>
-                    <div className="text-[11px] text-slate-500">Platform Administrator</div>
+                    <div className="text-[11.5px] text-slate-500 mt-0.5">Platform Administrator</div>
                   </div>
                   <div className="py-1">
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setUserMenuOpen(false);
                         routerNavigate('/sa/profile');
                       }}
-                      className="w-full text-left px-3 py-2 text-[13px] font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                      className="w-full min-h-[40px] text-left px-3.5 py-2 text-[13.5px] font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
                     >
                       <User className="w-4 h-4 text-slate-400" />
                       Profile
@@ -198,11 +240,12 @@ export function SuperAdminShell() {
                   <div className="border-t border-slate-100 pt-1">
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setUserMenuOpen(false);
                         logout();
                       }}
-                      className="w-full text-left px-3 py-2 text-[13px] font-medium text-red-600 hover:bg-red-50 flex items-center gap-2 cursor-pointer"
+                      className="w-full min-h-[40px] text-left px-3.5 py-2 text-[13.5px] font-medium text-red-600 hover:bg-red-50 flex items-center gap-2.5 cursor-pointer"
                     >
                       <LogOut className="w-4 h-4" />
                       Sign Out
@@ -215,8 +258,10 @@ export function SuperAdminShell() {
         </header>
 
         {/* Workspace */}
-        <main className="flex-1 w-full max-w-[1280px] mx-auto px-5 sm:px-8 py-6">
-          <Outlet />
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+          <div key={location.pathname} className="erp-page-enter">
+            <Outlet />
+          </div>
         </main>
 
         {/* Fixed Standard Footer */}

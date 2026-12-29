@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, Ban, RefreshCw } from 'lucide-react';
+import { Plus, Trash2, Ban, RefreshCw, ArrowDownLeft, ArrowUpRight, Wallet, Receipt } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
 import { formatDate, formatINR, round2, todayISO } from '../../utils/format';
@@ -8,6 +8,8 @@ import { DataTable } from '../../components/ui/DataTable';
 import { StatCard } from '../../components/ui/StatCard';
 import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
+import { SkeletonBlock } from '../../components/ui/Skeleton';
+import { Select } from '../../components/ui/Select';
 
 const EXPENSE_CATEGORIES = [
   'Shop Rent',
@@ -587,7 +589,7 @@ export function AccountsPage() {
               type="button"
               onClick={loadAccountsData}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60 transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
@@ -597,7 +599,7 @@ export function AccountsPage() {
                 <button
                   type="button"
                   onClick={() => openPaymentModal('supplier_payment')}
-                  className="px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  className="px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer transition-colors"
                 >
                   Pay Supplier
                 </button>
@@ -616,14 +618,14 @@ export function AccountsPage() {
                     });
                     setExpModal(true);
                   }}
-                  className="px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  className="px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer transition-colors"
                 >
                   Log Expense
                 </button>
                 <button
                   type="button"
                   onClick={() => openPaymentModal('customer_receipt')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4" />
                   Receive Payment
@@ -647,41 +649,72 @@ export function AccountsPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
-        <StatCard label="Total Receivables" value={formatINR(totalReceivable)} subtext="Pending from customers" />
-        <StatCard label="Total Payables" value={formatINR(totalPayable)} subtext="Owed to suppliers" />
-        <StatCard label="Collections Recorded" value={formatINR(totalReceived)} subtext="Customer receipts" />
-        <StatCard label="Operating Expenses" value={formatINR(totalExpenses)} subtext={`${expenses.length} entries`} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-5">
+        <StatCard
+          label="Total Receivables"
+          value={formatINR(totalReceivable)}
+          subtext="Pending from customers"
+          icon={ArrowDownLeft}
+          tone="danger"
+          loading={loading && payments.length === 0 && customers.length === 0}
+        />
+        <StatCard
+          label="Total Payables"
+          value={formatINR(totalPayable)}
+          subtext="Owed to suppliers"
+          icon={ArrowUpRight}
+          tone="warning"
+          loading={loading && payments.length === 0 && suppliers.length === 0}
+        />
+        <StatCard
+          label="Collections Recorded"
+          value={formatINR(totalReceived)}
+          subtext="Customer receipts"
+          icon={Wallet}
+          tone="success"
+          loading={loading && payments.length === 0}
+        />
+        <StatCard
+          label="Operating Expenses"
+          value={formatINR(totalExpenses)}
+          subtext={`${expenses.length} entries`}
+          icon={Receipt}
+          tone="neutral"
+          loading={loading && expenses.length === 0}
+        />
       </div>
 
       {tab === 'balances' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold text-slate-900">Customer Receivables</h2>
-              <span className="text-[12.5px] font-semibold text-red-700 tabular-nums">{formatINR(totalReceivable)}</span>
+          <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
+              <h2 className="text-[15px] font-semibold text-slate-900">Customer Receivables</h2>
+              <span className="text-[13px] font-semibold text-red-700 tabular-nums">{formatINR(totalReceivable)}</span>
             </div>
             <div className="divide-y divide-slate-100">
               {loading ? (
-                <div className="p-6 text-center text-[13px] text-slate-500">Loading customer receivables...</div>
+                <div className="p-4 space-y-3">
+                  <SkeletonBlock className="h-11 w-full rounded-lg" />
+                  <SkeletonBlock className="h-11 w-full rounded-lg" />
+                </div>
               ) : customerBalances.filter((c) => c.balance > 0).length === 0 ? (
-                <div className="p-6 text-center text-[13px] text-slate-500">All customer accounts are settled.</div>
+                <div className="p-6 text-center text-[13.5px] text-slate-500">All customer accounts are settled.</div>
               ) : (
                 customerBalances
                   .filter((c) => c.balance > 0)
                   .map((c) => (
-                    <div key={c.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[13px] font-medium text-slate-900">{c.name}</div>
-                        <div className="text-[11.5px] font-mono text-slate-500">{c.phone}</div>
+                    <div key={c.id} className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors">
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-medium text-slate-900 truncate">{c.name}</div>
+                        <div className="text-[12px] font-mono text-slate-500">{c.phone}</div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="text-[13.5px] font-semibold text-red-700 tabular-nums">{formatINR(c.balance)}</span>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="text-[14px] font-semibold text-red-700 tabular-nums">{formatINR(c.balance)}</span>
                         {can('accounts', 'create') && (
                           <button
                             type="button"
                             onClick={() => openPaymentModal('customer_receipt', c.id)}
-                            className="text-[12px] font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                            className="px-2.5 py-1 text-[12.5px] font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 rounded-md cursor-pointer transition-colors"
                           >
                             Collect
                           </button>
@@ -693,35 +726,38 @@ export function AccountsPage() {
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold text-slate-900">Supplier Payables</h2>
-              <span className="text-[12.5px] font-semibold text-amber-700 tabular-nums">{formatINR(totalPayable)}</span>
+          <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
+              <h2 className="text-[15px] font-semibold text-slate-900">Supplier Payables</h2>
+              <span className="text-[13px] font-semibold text-amber-700 tabular-nums">{formatINR(totalPayable)}</span>
             </div>
             <div className="divide-y divide-slate-100">
               {loading ? (
-                <div className="p-6 text-center text-[13px] text-slate-500">Loading supplier payables...</div>
+                <div className="p-4 space-y-3">
+                  <SkeletonBlock className="h-11 w-full rounded-lg" />
+                  <SkeletonBlock className="h-11 w-full rounded-lg" />
+                </div>
               ) : supplierBalances.filter((s) => s.balance > 0).length === 0 ? (
-                <div className="p-6 text-center text-[13px] text-slate-500">All supplier accounts are settled.</div>
+                <div className="p-6 text-center text-[13.5px] text-slate-500">All supplier accounts are settled.</div>
               ) : (
                 supplierBalances
                   .filter((s) => s.balance > 0)
                   .map((s) => (
-                    <div key={s.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[13px] font-medium text-slate-900">{s.name}</div>
-                        <div className="text-[11.5px] text-slate-500">
+                    <div key={s.id} className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors">
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-medium text-slate-900 truncate">{s.name}</div>
+                        <div className="text-[12px] text-slate-500 truncate">
                           {s.state || 'Store Supplier'}
                           {s.paymentTerms ? ` · Terms: ${s.paymentTerms}` : ''}
                         </div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="text-[13.5px] font-semibold text-amber-700 tabular-nums">{formatINR(s.balance)}</span>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="text-[14px] font-semibold text-amber-700 tabular-nums">{formatINR(s.balance)}</span>
                         {can('accounts', 'create') && (
                           <button
                             type="button"
                             onClick={() => openPaymentModal('supplier_payment', s.id)}
-                            className="text-[12px] font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                            className="px-2.5 py-1 text-[12.5px] font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 rounded-md cursor-pointer transition-colors"
                           >
                             Pay
                           </button>
@@ -738,6 +774,7 @@ export function AccountsPage() {
       {(tab === 'receipts' || tab === 'payouts') && (
         <DataTable
           data={tab === 'receipts' ? customerReceipts : supplierPayouts}
+          loading={loading}
           searchPlaceholder="Search payment no, party, linked doc, txn ref..."
           searchKeys={['paymentNumber', 'partyName', 'refNumber', 'modeLabel', 'reference', 'notes']}
           emptyTitle={loading ? 'Loading payments...' : 'No payments recorded yet'}
@@ -776,7 +813,7 @@ export function AccountsPage() {
               ),
             },
             { key: 'partyName', label: tab === 'receipts' ? 'Customer' : 'Supplier', render: (r) => <span className="font-medium text-slate-900">{r.partyName}</span> },
-            { key: 'refNumber', label: 'Against Doc', cellClassName: 'font-mono text-[12px] text-[#1D4ED8]' },
+            { key: 'refNumber', label: 'Against Doc', cellClassName: 'font-mono text-[12px] text-[#2563EB]' },
             { key: 'modeLabel', label: 'Mode' },
             { key: 'reference', label: 'Txn Ref', cellClassName: 'font-mono text-[12px] text-slate-600', render: (r) => r.reference || '-' },
             { key: 'status', label: 'Status', render: (r) => <StatusText status={r.status} /> },
@@ -805,6 +842,7 @@ export function AccountsPage() {
       {tab === 'expenses' && (
         <DataTable
           data={expenses}
+          loading={loading}
           searchPlaceholder="Search expense description, category, payee..."
           searchKeys={['category', 'description', 'paidTo', 'reference']}
           emptyTitle={loading ? 'Loading expenses...' : 'No operating expenses recorded'}
@@ -849,40 +887,63 @@ export function AccountsPage() {
       )}
 
       {tab === 'ledger' && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="p-4 border-b border-slate-200 flex flex-wrap items-center gap-3">
-            <select
+        <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
+          <div className="p-4 border-b border-slate-200 flex flex-wrap items-center gap-3 bg-slate-50/40">
+            <Select
               value={ledgerType}
               onChange={(e) => {
                 const t = e.target.value;
                 setLedgerType(t);
                 setLedgerPartyId(t === 'customer' ? customers[0]?.id || '' : suppliers[0]?.id || '');
               }}
-              className="h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              className="h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white w-full sm:w-auto"
             >
               <option value="customer">Customer Ledger</option>
               <option value="supplier">Supplier Ledger</option>
-            </select>
-            <select
+            </Select>
+            <Select
               value={ledgerPartyId}
               onChange={(e) => setLedgerPartyId(e.target.value)}
-              className="h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white min-w-[220px]"
+              className="h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white w-full sm:w-auto sm:min-w-[240px]"
             >
               <option value="">-- Select {ledgerType === 'customer' ? 'Customer' : 'Supplier'} --</option>
               {(ledgerType === 'customer' ? customers : suppliers).map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
-            </select>
+            </Select>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-[13px]">
-              <thead className="bg-slate-50 border-b border-slate-200 text-[11.5px] font-semibold text-slate-600">
+          <div className="md:hidden divide-y divide-slate-100 tabular-nums">
+            {ledgerRows.length === 0 ? (
+              <div className="px-4 py-8 text-center text-[13.5px] text-slate-500">
+                No transactions recorded for this party yet.
+              </div>
+            ) : (
+              ledgerRows.map((r) => (
+                <div key={r.id} className="p-4 space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="text-[13.5px] font-medium text-slate-900">{r.particular}</div>
+                    <div className="text-[13.5px] font-bold text-slate-900 shrink-0">{formatINR(r.balance)}</div>
+                  </div>
+                  <div className="flex items-center justify-between text-[12px] text-slate-500">
+                    <span>{r.date ? formatDate(r.date) : 'Opening'}</span>
+                    <div className="flex items-center gap-3">
+                      {r.debit > 0 && <span>Dr: {formatINR(r.debit)}</span>}
+                      {r.credit > 0 && <span>Cr: {formatINR(r.credit)}</span>}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left border-collapse text-[13.5px]">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
                 <tr>
-                  <th className="px-4 py-2.5">Date</th>
-                  <th className="px-4 py-2.5">Particulars</th>
-                  <th className="px-4 py-2.5 text-right">Debit (₹)</th>
-                  <th className="px-4 py-2.5 text-right">Credit (₹)</th>
-                  <th className="px-4 py-2.5 text-right">Closing Balance</th>
+                  <th className="px-4 py-3">Date</th>
+                  <th className="px-4 py-3">Particulars</th>
+                  <th className="px-4 py-3 text-right">Debit (₹)</th>
+                  <th className="px-4 py-3 text-right">Credit (₹)</th>
+                  <th className="px-4 py-3 text-right">Closing Balance</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
@@ -894,12 +955,12 @@ export function AccountsPage() {
                   </tr>
                 ) : (
                   ledgerRows.map((r) => (
-                    <tr key={r.id}>
-                      <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">{r.date ? formatDate(r.date) : '—'}</td>
-                      <td className="px-4 py-2.5 text-slate-900">{r.particular}</td>
-                      <td className="px-4 py-2.5 text-right">{r.debit > 0 ? formatINR(r.debit) : '—'}</td>
-                      <td className="px-4 py-2.5 text-right">{r.credit > 0 ? formatINR(r.credit) : '—'}</td>
-                      <td className="px-4 py-2.5 text-right font-semibold text-slate-900">{formatINR(r.balance)}</td>
+                    <tr key={r.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{r.date ? formatDate(r.date) : '—'}</td>
+                      <td className="px-4 py-3 text-slate-900">{r.particular}</td>
+                      <td className="px-4 py-3 text-right">{r.debit > 0 ? formatINR(r.debit) : '—'}</td>
+                      <td className="px-4 py-3 text-right">{r.credit > 0 ? formatINR(r.credit) : '—'}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-slate-900">{formatINR(r.balance)}</td>
                     </tr>
                   ))
                 )}
@@ -958,26 +1019,26 @@ export function AccountsPage() {
             <label className="block text-[12px] font-medium text-slate-700 mb-1">
               {payForm.type === 'customer_receipt' ? 'Customer *' : 'Supplier *'}
             </label>
-            <select
+            <Select
               value={payForm.partyId || ''}
               onChange={(e) => setPayForm({ ...payForm, partyId: e.target.value, refId: '' })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               <option value="">-- Select Party --</option>
               {(payForm.type === 'customer_receipt' ? customers : suppliers).map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
-            </select>
+            </Select>
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Link to Open Document (Optional)</label>
-            <select
+            <Select
               value={payForm.refId || ''}
               onChange={(e) => {
                 const ref = openRefs.find((r) => r.id === e.target.value);
                 setPayForm({ ...payForm, refId: e.target.value, amount: ref ? ref.balance : payForm.amount });
               }}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               <option value="">On Account / Unallocated</option>
               {openRefs.map((r) => (
@@ -985,7 +1046,7 @@ export function AccountsPage() {
                   {r.label} — Due {formatINR(r.balance)}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -1013,15 +1074,15 @@ export function AccountsPage() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Mode</label>
-              <select
+              <Select
                 value={payForm.mode || 'upi'}
                 onChange={(e) => setPayForm({ ...payForm, mode: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
                 {PAYMENT_MODES.map((m) => (
                   <option key={m.value} value={m.value}>{m.label}</option>
                 ))}
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Txn Reference</label>
@@ -1074,15 +1135,15 @@ export function AccountsPage() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Category</label>
-              <select
+              <Select
                 value={expForm.category || 'Shop Rent'}
                 onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}
-                className="w-full h-9 px-2 text-[13px] border border-slate-300 rounded-lg bg-white"
+                className="w-full h-9.5 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
                 {EXPENSE_CATEGORIES.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Date</label>
@@ -1119,15 +1180,15 @@ export function AccountsPage() {
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Mode</label>
-              <select
+              <Select
                 value={expForm.mode || 'bank_transfer'}
                 onChange={(e) => setExpForm({ ...expForm, mode: e.target.value })}
-                className="w-full h-9 px-2 text-[13px] border border-slate-300 rounded-lg bg-white"
+                className="w-full h-9.5 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
                 {PAYMENT_MODES.map((m) => (
                   <option key={m.value} value={m.value}>{m.label}</option>
                 ))}
-              </select>
+              </Select>
             </div>
           </div>
           <div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Search, RefreshCw } from 'lucide-react';
+import { Plus, Pencil, Trash2, Search, RefreshCw, Wrench, Clock, CheckCircle2, PackageCheck } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
 import { formatDate, formatINR, todayISO } from '../../utils/format';
@@ -8,6 +8,7 @@ import { DataTable } from '../../components/ui/DataTable';
 import { StatCard } from '../../components/ui/StatCard';
 import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
+import { Select } from '../../components/ui/Select';
 
 const JOB_STATUS_OPTIONS = [
   { value: 'received', label: 'Received' },
@@ -345,7 +346,7 @@ export function WarrantyPage() {
               type="button"
               onClick={loadWarrantyData}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-60 transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
@@ -354,7 +355,7 @@ export function WarrantyPage() {
               <button
                 type="button"
                 onClick={() => openNewJob()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer transition-colors"
               >
                 <Plus className="w-4 h-4" />
                 New Service Job
@@ -377,31 +378,59 @@ export function WarrantyPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
-        <StatCard label="Active Service Jobs" value={String(metrics.active)} subtext="In progress / diagnostics" />
-        <StatCard label="Waiting for Parts" value={String(metrics.waiting)} subtext="Pending OEM spares" />
-        <StatCard label="Ready for Pickup" value={String(metrics.ready)} subtext="Notify customers" />
-        <StatCard label="Delivered" value={String(metrics.completed)} subtext="Closed warranty claims" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-5">
+        <StatCard
+          label="Active Service Jobs"
+          value={String(metrics.active)}
+          subtext="In progress / diagnostics"
+          icon={Wrench}
+          tone="primary"
+          loading={loading && jobs.length === 0}
+        />
+        <StatCard
+          label="Waiting for Parts"
+          value={String(metrics.waiting)}
+          subtext="Pending OEM spares"
+          icon={Clock}
+          tone="warning"
+          loading={loading && jobs.length === 0}
+        />
+        <StatCard
+          label="Ready for Pickup"
+          value={String(metrics.ready)}
+          subtext="Notify customers"
+          icon={CheckCircle2}
+          tone="info"
+          loading={loading && jobs.length === 0}
+        />
+        <StatCard
+          label="Delivered"
+          value={String(metrics.completed)}
+          subtext="Closed warranty claims"
+          icon={PackageCheck}
+          tone="success"
+          loading={loading && jobs.length === 0}
+        />
       </div>
 
       {/* IMEI Warranty Eligibility Checker */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 mb-5">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-4 sm:p-5 mb-5">
         <form onSubmit={handleLookup} className="flex flex-col sm:flex-row sm:items-center gap-3">
-          <div className="text-[13.5px] font-semibold text-slate-900 shrink-0">IMEI Warranty Lookup</div>
+          <div className="text-[14px] font-semibold text-slate-900 shrink-0">IMEI Warranty Lookup</div>
           <div className="relative flex-1 max-w-md">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={imeiLookup}
               onChange={(e) => setImeiLookup(e.target.value.replace(/\D/g, '').slice(0, 15))}
               placeholder="Enter 15-digit IMEI number..."
-              className="w-full h-9 pl-8.5 pr-3 text-[13px] font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-10 pl-9.5 pr-3 text-[13.5px] font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-[#2563EB] transition-colors"
             />
           </div>
           <button
             type="submit"
             disabled={lookupLoading}
-            className="px-4 h-9 text-[13px] font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer shrink-0 disabled:opacity-60"
+            className="px-4 h-10 text-[13.5px] font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer shrink-0 disabled:opacity-60 transition-colors"
           >
             {lookupLoading ? 'Checking...' : 'Check Warranty'}
           </button>
@@ -412,7 +441,7 @@ export function WarrantyPage() {
                 setImeiLookup(soldSampleImei.imeiNumber);
                 evaluateLookupRecord(soldSampleImei);
               }}
-              className="text-[12px] text-[#1D4ED8] hover:underline cursor-pointer shrink-0"
+              className="text-[12.5px] font-medium text-[#2563EB] hover:underline cursor-pointer shrink-0 text-left sm:text-center"
             >
               Try sold IMEI
             </button>
@@ -466,6 +495,7 @@ export function WarrantyPage() {
       {/* Service Jobs Table */}
       <DataTable
         data={jobs}
+        loading={loading}
         searchPlaceholder="Search job number, customer, IMEI, issue..."
         searchKeys={['jobNumber', 'customerName', 'customerPhone', 'productName', 'imeiNumber', 'issue', 'assignedToName']}
         emptyTitle={loading ? 'Loading service jobs...' : 'No service job cards yet'}
@@ -492,7 +522,7 @@ export function WarrantyPage() {
             label: 'Job Card',
             render: (r) => (
               <div>
-                <div className="font-mono text-[12.5px] font-medium text-[#1D4ED8]">{r.jobNumber}</div>
+                <div className="font-mono text-[12.5px] font-semibold text-[#2563EB]">{r.jobNumber}</div>
                 <div className="text-[11px] text-slate-500">{formatDate(r.createdAt)}</div>
               </div>
             ),
@@ -556,10 +586,10 @@ export function WarrantyPage() {
                   <button
                     type="button"
                     onClick={() => openEditJob(r)}
-                    className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                    className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 cursor-pointer transition-colors"
                     title="Update job"
                   >
-                    <Pencil className="w-3.5 h-3.5" />
+                    <Pencil className="w-4 h-4" />
                   </button>
                 )}
                 {can('warranty', 'delete') && (
@@ -626,23 +656,23 @@ export function WarrantyPage() {
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Customer *</label>
-            <select
+            <Select
               value={form.customerId || ''}
               onChange={(e) => setForm({ ...form, customerId: e.target.value })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               <option value="">-- Select Customer --</option>
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>{c.name} ({c.phone})</option>
               ))}
-            </select>
+            </Select>
             {customers.length === 0 && (
               <p className="mt-1 text-[11px] text-amber-700">Create a customer first in Master Data.</p>
             )}
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Registered IMEI (Optional)</label>
-            <select
+            <Select
               value={form.imeiId || ''}
               onChange={(e) => {
                 const chosen = imeis.find((x) => x.id === e.target.value);
@@ -656,7 +686,7 @@ export function WarrantyPage() {
                   customerId: chosen?.customerId || form.customerId,
                 });
               }}
-              className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg bg-white"
+              className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg bg-white"
             >
               <option value="">-- No IMEI / Walk-in Repair --</option>
               {imeis.map((im) => (
@@ -664,7 +694,7 @@ export function WarrantyPage() {
                   {im.imeiNumber} · {im.productName}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Or Type 15-Digit IMEI</label>
@@ -684,34 +714,34 @@ export function WarrantyPage() {
           )}
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Warranty Type</label>
-            <select
+            <Select
               value={form.warrantyType || 'brand_warranty'}
               onChange={(e) => setForm({ ...form, warrantyType: e.target.value })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               {WARRANTY_TYPE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
-            </select>
+            </Select>
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Job Status</label>
-            <select
+            <Select
               value={form.status || 'received'}
               onChange={(e) => setForm({ ...form, status: e.target.value })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               {JOB_STATUS_OPTIONS.map((s) => (
                 <option key={s.value} value={s.value}>{s.label}</option>
               ))}
-            </select>
+            </Select>
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Assigned Technician</label>
-            <select
+            <Select
               value={form.assignedTo || ''}
               onChange={(e) => setForm({ ...form, assignedTo: e.target.value })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               <option value="">-- Unassigned --</option>
               {staffList.map((s) => (
@@ -719,7 +749,7 @@ export function WarrantyPage() {
                   {s.name}{s.designation ? ` (${s.designation})` : ''}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Expected Delivery</label>

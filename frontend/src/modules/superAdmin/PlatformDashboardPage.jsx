@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Building2, Box, Users, XCircle, CheckCircle2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useERP } from '../../context/ERPContext';
+import { SkeletonStatCards, SkeletonBlock } from '../../components/ui/Skeleton';
 
 export function PlatformDashboardPage() {
   const navigate = useNavigate();
@@ -70,44 +71,48 @@ export function PlatformDashboardPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[24px] font-bold tracking-tight text-slate-900">Platform Overview</h1>
-        <p className="text-[13.5px] text-slate-500 mt-0.5">
-          Global platform statistics and recent activity.
+        <h1 className="text-[24px] sm:text-[26px] font-bold tracking-tight text-slate-900">Platform Overview</h1>
+        <p className="text-[13.5px] sm:text-[14px] text-slate-500 mt-1">
+          Global platform statistics and recent activity across all tenant stores.
         </p>
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {kpiCards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <div
-              key={card.label}
-              className="bg-white border border-slate-200/90 rounded-xl p-5 flex items-center gap-4 shadow-2xs"
-            >
-              <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${card.iconBg}`}>
-                <Icon className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="text-[24px] font-bold leading-tight text-slate-900 tabular-nums">
-                  {loading ? '—' : card.value}
+      {loading ? (
+        <SkeletonStatCards />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {kpiCards.map((card) => {
+            const Icon = card.icon;
+            return (
+              <div
+                key={card.label}
+                className="bg-white border border-slate-200/90 rounded-xl p-5 flex items-center gap-4 shadow-[var(--erp-shadow-xs)] hover:border-slate-300 transition-colors"
+              >
+                <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${card.iconBg}`}>
+                  <Icon className="w-5 h-5" />
                 </div>
-                <div className="text-[12.5px] text-slate-500 mt-0.5">{card.label}</div>
+                <div>
+                  <div className="text-[24px] font-bold leading-tight text-slate-900 tabular-nums">
+                    {card.value}
+                  </div>
+                  <div className="text-[13px] text-slate-500 mt-0.5">{card.label}</div>
+                </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Recent Tenant Organizations */}
-      <section className="bg-white border border-slate-200/90 rounded-xl p-5 shadow-2xs">
+      <section className="bg-white border border-slate-200/90 rounded-xl p-5 shadow-[var(--erp-shadow-xs)]">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
             <div className="flex items-center gap-2">
-              <Building2 className="w-4.5 h-4.5 text-slate-700" />
-              <h2 className="text-[15.5px] font-semibold text-slate-900">Recent Tenant Organizations</h2>
+              <Building2 className="w-4.5 h-4.5 text-[#2563EB]" />
+              <h2 className="text-[16px] font-semibold text-slate-900">Recent Tenant Organizations</h2>
             </div>
-            <p className="text-[12.5px] text-slate-500 mt-0.5">
+            <p className="text-[13px] text-slate-500 mt-0.5">
               The latest organizations added to the platform
             </p>
           </div>
@@ -115,14 +120,17 @@ export function PlatformDashboardPage() {
           <button
             type="button"
             onClick={() => navigate('/sa/tenants')}
-            className="px-3.5 py-2 text-[12.5px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer self-start sm:self-auto"
+            className="px-4 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer self-start sm:self-auto"
           >
             View All Tenants
           </button>
         </div>
 
         {loading ? (
-          <div className="py-10 text-center text-[13px] text-slate-500">Loading tenant organizations...</div>
+          <div className="space-y-3">
+            <SkeletonBlock className="h-18 w-full rounded-xl" />
+            <SkeletonBlock className="h-18 w-full rounded-xl" />
+          </div>
         ) : recentTenants.length === 0 ? (
           <div className="py-10 text-center text-[13px] text-slate-500 border border-dashed border-slate-200 rounded-xl">
             No tenant organizations found in MongoDB.

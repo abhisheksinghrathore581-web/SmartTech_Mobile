@@ -17,7 +17,7 @@ export function ConfirmDialog({ confirmState, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+            className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
           >
             Cancel
           </button>
@@ -27,12 +27,12 @@ export function ConfirmDialog({ confirmState, onClose }) {
               confirmState.onConfirm?.();
               onClose();
             }}
-            className={`px-4 py-2 text-[13px] font-medium text-white rounded-lg transition-colors cursor-pointer ${
+            className={`w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-semibold text-white rounded-lg transition-colors cursor-pointer ${
               isDanger
                 ? 'bg-red-600 hover:bg-red-700'
                 : isSuccess
                 ? 'bg-emerald-600 hover:bg-emerald-700'
-                : 'bg-[#1D4ED8] hover:bg-[#1E40AF]'
+                : 'bg-[#2563EB] hover:bg-[#1D4ED8]'
             }`}
           >
             {confirmState.confirmLabel || 'Confirm'}
@@ -42,8 +42,12 @@ export function ConfirmDialog({ confirmState, onClose }) {
     >
       <div className="flex items-start gap-3.5">
         <div
-          className={`p-2 rounded-lg shrink-0 ${
-            isDanger ? 'bg-red-50 text-red-600' : isSuccess ? 'bg-emerald-50 text-emerald-600' : 'bg-blue-50 text-[#1D4ED8]'
+          className={`p-2.5 rounded-xl shrink-0 border ${
+            isDanger
+              ? 'bg-red-50 text-red-600 border-red-100'
+              : isSuccess
+              ? 'bg-emerald-50 text-emerald-600 border-emerald-100'
+              : 'bg-blue-50 text-[#2563EB] border-blue-100'
           }`}
         >
           {isDanger ? (
@@ -55,8 +59,8 @@ export function ConfirmDialog({ confirmState, onClose }) {
           )}
         </div>
         <div>
-          <h3 className="text-[15px] font-semibold text-slate-900">{confirmState.title}</h3>
-          <p className="text-[13px] text-slate-600 mt-1.5 leading-relaxed">{confirmState.message}</p>
+          <h3 className="text-[16px] font-bold text-slate-900 leading-snug">{confirmState.title}</h3>
+          <p className="text-[13.5px] text-slate-600 mt-1.5 leading-relaxed">{confirmState.message}</p>
         </div>
       </div>
     </Modal>

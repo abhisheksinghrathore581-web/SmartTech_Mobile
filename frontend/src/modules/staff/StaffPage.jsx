@@ -7,6 +7,7 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { DataTable } from '../../components/ui/DataTable';
 import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
+import { Select } from '../../components/ui/Select';
 
 const MODULE_GROUPS = [
   { key: 'dashboard', label: 'Dashboard', modules: ['dashboard'] },
@@ -373,7 +374,7 @@ export function StaffPage() {
               type="button"
               onClick={loadStaffModule}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60 transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
@@ -382,7 +383,7 @@ export function StaffPage() {
               <button
                 type="button"
                 onClick={openNew}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer transition-colors"
               >
                 <Plus className="w-4 h-4" />
                 Add Staff
@@ -408,6 +409,7 @@ export function StaffPage() {
       {tab === 'directory' && (
         <DataTable
           data={directoryRows}
+          loading={loading}
           searchPlaceholder="Search staff name, email, role, phone..."
           searchKeys={['name', 'email', 'roleName', 'designation', 'phone']}
           emptyTitle={loading ? 'Loading staff directory...' : 'No staff accounts found'}
@@ -428,7 +430,7 @@ export function StaffPage() {
                   <div className="font-medium text-slate-900">
                     {r.name}{' '}
                     {r.userId && currentUser?.id === r.userId && (
-                      <span className="text-[11px] text-[#1D4ED8] font-normal">(You)</span>
+                      <span className="text-[11.5px] text-[#2563EB] font-normal">(You)</span>
                     )}
                     {r.kind === 'user_only' && (
                       <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-normal text-slate-500">
@@ -478,20 +480,20 @@ export function StaffPage() {
                     <button
                       type="button"
                       onClick={() => openEdit(r)}
-                      className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                      className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 cursor-pointer transition-colors"
                       title="Edit staff"
                     >
-                      <Pencil className="w-3.5 h-3.5" />
+                      <Pencil className="w-4 h-4" />
                     </button>
                   )}
                   {canDeleteStaff && r.userId !== currentUser?.id && r.roleName !== 'Owner' && (
                     <button
                       type="button"
                       onClick={() => handleDelete(r)}
-                      className="p-1.5 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                      className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
                       title="Delete staff"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   )}
                 </div>
@@ -502,18 +504,18 @@ export function StaffPage() {
       )}
 
       {tab === 'roles' && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200">
-            <h2 className="text-[14.5px] font-semibold text-slate-900">Module Access Matrix</h2>
-            <p className="text-[12px] text-slate-500">
+        <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/50">
+            <h2 className="text-[15.5px] font-semibold text-slate-900">Module Access Matrix</h2>
+            <p className="text-[12.5px] text-slate-500 mt-0.5">
               Toggle ERP module permissions per role in MongoDB (`RolePermission`). Owner retains full unrestricted access.
             </p>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-[13px]">
+          <div className="overflow-x-auto erp-scrollbar">
+            <table className="w-full text-left border-collapse text-[13.5px]">
               <thead className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
                 <tr>
-                  <th className="px-5 py-3">ERP Module</th>
+                  <th className="px-5 py-3 sticky left-0 z-10 bg-slate-50 border-r border-slate-200/70">ERP Module</th>
                   {roles.map((role) => (
                     <th key={role._id} className="px-4 py-3 text-center whitespace-nowrap">
                       {role.name}
@@ -523,8 +525,10 @@ export function StaffPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {MODULE_GROUPS.map((modGroup) => (
-                  <tr key={modGroup.key}>
-                    <td className="px-5 py-2.5 font-medium text-slate-800">{modGroup.label}</td>
+                  <tr key={modGroup.key} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="px-5 py-3 font-medium text-slate-800 sticky left-0 z-10 bg-white border-r border-slate-100 whitespace-nowrap">
+                      {modGroup.label}
+                    </td>
                     {roles.map((role) => {
                       const allowed = isModuleEnabledForRole(role, modGroup);
                       const disabled =
@@ -532,14 +536,17 @@ export function StaffPage() {
                         !canEditStaff ||
                         updatingRoleId === String(role._id);
                       return (
-                        <td key={role._id} className="px-4 py-2.5 text-center">
-                          <input
-                            type="checkbox"
-                            checked={allowed}
-                            disabled={disabled}
-                            onChange={() => toggleModuleAccess(role, modGroup)}
-                            className="w-4 h-4 accent-[#1D4ED8] cursor-pointer disabled:cursor-not-allowed"
-                          />
+                        <td key={role._id} className="px-4 py-2 text-center">
+                          <label className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={allowed}
+                              disabled={disabled}
+                              aria-label={`${modGroup.label} permission for ${role.name}`}
+                              onChange={() => toggleModuleAccess(role, modGroup)}
+                              className="w-4 h-4 accent-[#2563EB] cursor-pointer disabled:cursor-not-allowed"
+                            />
+                          </label>
                         </td>
                       );
                     })}
@@ -554,6 +561,7 @@ export function StaffPage() {
       {tab === 'logs' && (
         <DataTable
           data={auditLogs}
+          loading={loading}
           searchPlaceholder="Search staff email, module, action, description..."
           searchKeys={['userEmail', 'module', 'action', 'description']}
           emptyTitle={loading ? 'Loading activity logs...' : 'No audit logs recorded yet'}
@@ -608,7 +616,7 @@ export function StaffPage() {
               type="submit"
               form="stf-form"
               disabled={saving}
-              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60"
+              className="px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60 transition-colors"
             >
               {saving ? 'Saving...' : 'Save Staff'}
             </button>
@@ -693,7 +701,7 @@ export function StaffPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Role</label>
-                <select
+                <Select
                   value={form.roleId || ''}
                   onChange={(e) => {
                     const selectedRole = roleMap.get(e.target.value);
@@ -703,13 +711,13 @@ export function StaffPage() {
                       designation: form.designation || selectedRole?.name || '',
                     });
                   }}
-                  className="w-full h-9 px-2 text-[13px] border border-slate-300 rounded-lg bg-white"
+                  className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">-- Select Role --</option>
                   {roles.map((r) => (
                     <option key={r._id} value={r._id}>{r.name}</option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { SlidersHorizontal, Download, RefreshCw } from 'lucide-react';
+import { SlidersHorizontal, Download, RefreshCw, Boxes, PackageCheck, Smartphone, AlertTriangle } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
 import { formatDate, formatINR, exportToCSV, round2, todayISO } from '../../utils/format';
@@ -8,6 +8,7 @@ import { DataTable } from '../../components/ui/DataTable';
 import { StatCard } from '../../components/ui/StatCard';
 import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
+import { Select } from '../../components/ui/Select';
 
 function extractApiError(err, fallback = 'Operation failed.') {
   if (Array.isArray(err?.errors) && err.errors.length > 0) {
@@ -241,51 +242,81 @@ export function InventoryPage() {
         activeTab={tab}
         onTabChange={setTab}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={loadInventory}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
             </button>
             <button
               type="button"
               onClick={exportStockCSV}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              className="min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              Export Stock CSV
+              <Download className="w-4 h-4 text-slate-500" />
+              <span>Export Stock CSV</span>
             </button>
           </div>
         }
       />
 
       {loadError && (
-        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13.5px] text-red-700">
           <span>{loadError}</span>
           <button
             type="button"
             onClick={loadInventory}
-            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+            className="shrink-0 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-[12.5px] font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
           >
             Retry
           </button>
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
-        <StatCard label="Stock Valuation (Cost)" value={formatINR(totalValue)} subtext="Across active catalog" />
-        <StatCard label="Total Units Available" value={String(totalUnits)} subtext="Phones + Accessories" />
-        <StatCard label="IMEIs In Stock" value={String(imeisInStock)} subtext={`${imeisSold} sold`} />
-        <StatCard label="Reorder Alerts" value={String(lowStockRows.length)} subtext="At or below threshold" onClick={() => setTab('low')} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4 mb-5">
+        <StatCard
+          label="Stock Valuation (Cost)"
+          value={formatINR(totalValue)}
+          subtext="Across active catalog"
+          icon={Boxes}
+          tone="info"
+          loading={loading && products.length === 0}
+        />
+        <StatCard
+          label="Total Units Available"
+          value={String(totalUnits)}
+          subtext="Phones + Accessories"
+          icon={PackageCheck}
+          tone="primary"
+          loading={loading && products.length === 0}
+        />
+        <StatCard
+          label="IMEIs In Stock"
+          value={String(imeisInStock)}
+          subtext={`${imeisSold} sold`}
+          icon={Smartphone}
+          tone="success"
+          loading={loading && imeis.length === 0}
+        />
+        <StatCard
+          label="Reorder Alerts"
+          value={String(lowStockRows.length)}
+          subtext="At or below threshold"
+          icon={AlertTriangle}
+          tone={lowStockRows.length > 0 ? 'warning' : 'success'}
+          loading={loading && products.length === 0}
+          onClick={() => setTab('low')}
+        />
       </div>
 
       {tab === 'stock' && (
         <DataTable
           data={stockRows}
+          loading={loading}
           searchPlaceholder="Search SKU, product, brand..."
           searchKeys={['name', 'sku', 'variant', 'brandName', 'categoryName']}
           emptyTitle={loading ? 'Loading inventory...' : 'No products in stock catalog'}
@@ -366,6 +397,7 @@ export function InventoryPage() {
       {tab === 'imei' && (
         <DataTable
           data={imeis}
+          loading={loading}
           searchPlaceholder="Scan or search 15-digit IMEI, product, invoice, customer..."
           searchKeys={['imeiNumber', 'serialNumber', 'productName', 'sku', 'variant', 'purchaseNumber', 'invoiceNumber', 'customerName', 'supplierName']}
           emptyTitle={loading ? 'Loading IMEI registry...' : 'No registered IMEIs yet'}
@@ -449,6 +481,7 @@ export function InventoryPage() {
       {tab === 'low' && (
         <DataTable
           data={lowStockRows}
+          loading={loading}
           searchPlaceholder="Search low stock items..."
           searchKeys={['name', 'sku', 'brandName']}
           emptyTitle={loading ? 'Checking stock levels...' : 'Healthy inventory levels'}
@@ -471,6 +504,7 @@ export function InventoryPage() {
       {tab === 'adjustments' && (
         <DataTable
           data={stockAdjustments}
+          loading={loading}
           searchPlaceholder="Search adjustment logs..."
           searchKeys={['adjustmentNumber', 'productName', 'reason', 'userName']}
           emptyTitle={loading ? 'Loading adjustments...' : 'No manual stock adjustments'}
@@ -568,14 +602,14 @@ export function InventoryPage() {
           {Number(adjDelta) < 0 && (
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Deduction Type</label>
-              <select
+              <Select
                 value={adjDeductionType}
                 onChange={(e) => setAdjDeductionType(e.target.value)}
                 className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
                 <option value="decrease">Decrease (Count Mismatch)</option>
                 <option value="damage">Damaged / Write-off</option>
-              </select>
+              </Select>
             </div>
           )}
           <div>

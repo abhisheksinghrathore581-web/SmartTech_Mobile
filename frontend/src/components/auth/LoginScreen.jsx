@@ -74,7 +74,7 @@ export function LoginScreen() {
   return (
     <div className="min-h-dvh lg:h-dvh lg:overflow-hidden w-full grid grid-cols-1 lg:grid-cols-12 bg-white">
       {/* Left Full-Height Brand & Feature Showcase */}
-      <div className="hidden lg:flex lg:col-span-6 xl:col-span-7 relative h-full overflow-hidden bg-[#0F172A] text-white p-7 xl:p-10 flex-col justify-between">
+      <div className="hidden lg:flex lg:col-span-6 xl:col-span-7 relative h-full overflow-hidden bg-[#0F172A] text-white p-8 xl:p-11 flex-col justify-between">
         {/* Subtle grid & radial ambient glow */}
         <div
           aria-hidden="true"
@@ -87,7 +87,7 @@ export function LoginScreen() {
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-24 -right-24 w-[420px] h-[420px] rounded-full bg-[#1D4ED8]/25 blur-3xl"
+          className="pointer-events-none absolute -top-24 -right-24 w-[420px] h-[420px] rounded-full bg-[#2563EB]/25 blur-3xl"
         />
         <div
           aria-hidden="true"
@@ -102,32 +102,32 @@ export function LoginScreen() {
 
         {/* Center Editorial Content */}
         <div className="relative z-10 max-w-xl my-auto py-3">
-          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-blue-500/15 border border-blue-400/25 text-blue-300 text-[11px] font-semibold tracking-wide uppercase">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/15 border border-blue-400/25 text-blue-300 text-[11.5px] font-semibold tracking-wide">
             Single-Store Mobile Retail ERP
           </div>
 
-          <h1 className="mt-3.5 text-[26px] xl:text-[32px] font-semibold tracking-tight leading-[1.15] text-white text-balance">
+          <h1 className="mt-4 text-[28px] xl:text-[34px] font-bold tracking-tight leading-[1.15] text-white text-balance">
             Retail billing &amp; IMEI inventory control built for mobile stores.
           </h1>
 
-          <p className="mt-2.5 text-[13.5px] text-slate-300 leading-relaxed max-w-lg">
+          <p className="mt-3 text-[14px] text-slate-300 leading-relaxed max-w-lg">
             Unify purchases, serial-tracked devices, GST invoicing, customer receivables, and repair service jobs with live MongoDB persistence.
           </p>
 
-          <div className="mt-5 grid grid-cols-1 gap-2.5">
+          <div className="mt-6 grid grid-cols-1 gap-3">
             {HIGHLIGHTS.map((item) => {
               const Icon = item.icon;
               return (
                 <div
                   key={item.title}
-                  className="flex items-start gap-3 p-3 rounded-xl bg-white/[0.04] border border-white/10 backdrop-blur-xs"
+                  className="flex items-start gap-3.5 p-3.5 rounded-xl bg-white/[0.04] border border-white/10 backdrop-blur-xs"
                 >
-                  <div className="w-8 h-8 rounded-lg bg-[#1D4ED8]/25 border border-blue-400/25 flex items-center justify-center shrink-0 text-blue-300">
-                    <Icon className="w-4 h-4" />
+                  <div className="w-9 h-9 rounded-lg bg-[#2563EB]/25 border border-blue-400/25 flex items-center justify-center shrink-0 text-blue-300">
+                    <Icon className="w-4.5 h-4.5" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-[13px] font-semibold text-white">{item.title}</div>
-                    <div className="text-[12px] text-slate-300 mt-0.5 leading-snug">{item.description}</div>
+                    <div className="text-[13.5px] font-semibold text-white">{item.title}</div>
+                    <div className="text-[12.5px] text-slate-300 mt-0.5 leading-snug">{item.description}</div>
                   </div>
                 </div>
               );
@@ -143,13 +143,17 @@ export function LoginScreen() {
       </div>
 
       {/* Right Full-Height Sign-In Panel */}
-      <div className="lg:col-span-6 xl:col-span-5 min-h-dvh lg:min-h-0 lg:h-full lg:overflow-hidden flex flex-col justify-between bg-white px-6 py-5 sm:px-10 lg:px-12 xl:px-16">
+      <div className="lg:col-span-6 xl:col-span-5 min-h-dvh lg:min-h-0 lg:h-full lg:overflow-hidden flex flex-col justify-between bg-white px-5 py-5 sm:px-10 lg:px-12 xl:px-16">
         {/* Mobile Header (shown when left panel is hidden) */}
         <div className="flex items-center justify-between lg:justify-end gap-4">
           <div className="lg:hidden">
             <BrandLogo />
           </div>
-          <div className="lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium border border-slate-200 bg-slate-50 text-slate-700">
+          <button
+            type="button"
+            onClick={checkBackendHealth}
+            className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border border-slate-200 bg-slate-50 text-slate-700 cursor-pointer"
+          >
             <span
               className={`w-2 h-2 rounded-full ${backendHealth === 'online'
                 ? 'bg-emerald-500'
@@ -159,31 +163,31 @@ export function LoginScreen() {
                 }`}
             />
             {backendHealth === 'online' ? 'API Connected' : backendHealth === 'offline' ? 'API Offline' : 'Checking'}
-          </div>
+          </button>
         </div>
 
         {/* Centered Form */}
-        <div className="w-full max-w-[390px] mx-auto my-auto py-3">
-          <div className="mb-5">
-            <h2 className="text-[22px] font-semibold tracking-tight text-slate-900">Sign in to your store</h2>
-            <p className="text-[13px] text-slate-500 mt-1">
+        <div className="w-full max-w-[400px] mx-auto my-auto py-4 erp-page-enter">
+          <div className="mb-6">
+            <h2 className="text-[24px] sm:text-[26px] font-bold tracking-tight text-slate-900">Sign in to your store</h2>
+            <p className="text-[13.5px] text-slate-500 mt-1.5 leading-relaxed">
               Enter your SmartTech ERP credentials to access live inventory and billing.
             </p>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
               <div
                 role="alert"
-                className="flex items-start gap-2.5 text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
+                className="flex items-start gap-2.5 text-[13px] text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"
               >
-                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                <AlertCircle className="w-4.5 h-4.5 mt-0.5 shrink-0" />
                 <span>{error}</span>
               </div>
             )}
 
             <div>
-              <label htmlFor="login-email" className="block text-[12.5px] font-medium text-slate-700 mb-1">
+              <label htmlFor="login-email" className="block text-[13px] font-medium text-slate-700 mb-1.5">
                 Email address
               </label>
               <div className="relative">
@@ -195,14 +199,14 @@ export function LoginScreen() {
                   autoFocus
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full h-10 pl-10 pr-3.5 text-[13.5px] text-slate-900 bg-white border border-slate-300 rounded-lg placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-[#1D4ED8] transition-all"
+                  className="w-full h-11 pl-10.5 pr-3.5 text-[14px] text-slate-900 bg-white border border-slate-300 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-3 focus:ring-blue-500/15 focus:border-[#2563EB] transition-all"
                   placeholder="admin@smarttechmobile.local"
                 />
               </div>
             </div>
 
             <div>
-              <label htmlFor="login-password" className="block text-[12.5px] font-medium text-slate-700 mb-1">
+              <label htmlFor="login-password" className="block text-[13px] font-medium text-slate-700 mb-1.5">
                 Password
               </label>
               <div className="relative">
@@ -213,14 +217,14 @@ export function LoginScreen() {
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-10 pl-10 pr-11 text-[13.5px] text-slate-900 bg-white border border-slate-300 rounded-lg placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-[#1D4ED8] transition-all"
+                  className="w-full h-11 pl-10.5 pr-11 text-[14px] text-slate-900 bg-white border border-slate-300 rounded-xl placeholder:text-slate-400 focus:outline-none focus:ring-3 focus:ring-blue-500/15 focus:border-[#2563EB] transition-all"
                   placeholder="Enter your password"
                 />
                 <button
                   type="button"
                   onClick={toggleShowPassword}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -230,7 +234,7 @@ export function LoginScreen() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full h-10 mt-1 inline-flex items-center justify-center gap-2 text-[13.5px] font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] active:bg-[#1E3A8A] disabled:opacity-60 rounded-lg shadow-sm shadow-blue-700/20 transition-all cursor-pointer"
+              className="w-full h-11 mt-1 inline-flex items-center justify-center gap-2 text-[14px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] active:bg-[#1E40AF] disabled:opacity-60 rounded-xl shadow-sm shadow-blue-600/20 transition-all cursor-pointer"
             >
               {submitting ? 'Signing in...' : 'Sign In'}
               <ArrowRight className="w-4 h-4" />
@@ -241,7 +245,7 @@ export function LoginScreen() {
         </div>
 
         {/* Bottom Panel Footer */}
-        <div className="text-[12px] text-slate-400 flex items-center justify-between">
+        <div className="text-[12px] text-slate-400 flex items-center justify-between pt-2">
           <span>SmartTech Mobile ERP</span>
           <span>Authorized store staff only</span>
         </div>

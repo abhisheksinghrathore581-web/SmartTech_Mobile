@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, CheckCircle2, Eye, Pencil, RotateCcw, Ban, RefreshCw } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  CheckCircle2,
+  Eye,
+  Pencil,
+  RotateCcw,
+  Ban,
+  RefreshCw,
+  ShoppingBag,
+  Wallet,
+} from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
 import { formatDate, formatINR, INDIAN_STATES, round2, todayISO } from '../../utils/format';
@@ -9,6 +20,7 @@ import { DataTable } from '../../components/ui/DataTable';
 import { Modal } from '../../components/ui/Modal';
 import { StatusText } from '../../components/ui/StatusText';
 import { StatCard } from '../../components/ui/StatCard';
+import { Select } from '../../components/ui/Select';
 
 const PAYMENT_MODES = [
   { value: 'bank_transfer', label: 'Bank Transfer' },
@@ -575,24 +587,24 @@ export function PurchasesPage() {
         activeTab={tab}
         onTabChange={setTab}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={loadPurchaseData}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-60"
+              className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-60"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
             </button>
             {can('purchases', 'create') && (
               <button
                 type="button"
                 onClick={() => openNewPurchase()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+                className="min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-2xs cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                New Purchase
+                <span>New Purchase</span>
               </button>
             )}
           </div>
@@ -600,28 +612,57 @@ export function PurchasesPage() {
       />
 
       {loadError && (
-        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13.5px] text-red-700">
           <span>{loadError}</span>
           <button
             type="button"
             onClick={loadPurchaseData}
-            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+            className="shrink-0 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-[12.5px] font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
           >
             Retry
           </button>
         </div>
       )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
-        <StatCard label="Confirmed Purchases" value={formatINR(summary.total)} subtext={`${summary.count} bills · ${summary.drafts} draft`} />
-        <StatCard label="Supplier Paid" value={formatINR(summary.paid)} subtext="Linked payments settled" />
-        <StatCard label="Payable Balance" value={formatINR(summary.due)} subtext="Pending to distributors" />
-        <StatCard label="Debit Notes" value={String(purchaseReturns.length)} subtext="Purchase returns recorded" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4 mb-5">
+        <StatCard
+          label="Confirmed Purchases"
+          value={formatINR(summary.total)}
+          subtext={`${summary.count} bills · ${summary.drafts} draft`}
+          icon={ShoppingBag}
+          tone="primary"
+          loading={loading && purchases.length === 0}
+        />
+        <StatCard
+          label="Supplier Paid"
+          value={formatINR(summary.paid)}
+          subtext="Linked payments settled"
+          icon={CheckCircle2}
+          tone="success"
+          loading={loading && purchases.length === 0}
+        />
+        <StatCard
+          label="Payable Balance"
+          value={formatINR(summary.due)}
+          subtext="Pending to distributors"
+          icon={Wallet}
+          tone={summary.due > 0 ? 'warning' : 'success'}
+          loading={loading && purchases.length === 0}
+        />
+        <StatCard
+          label="Debit Notes"
+          value={String(purchaseReturns.length)}
+          subtext="Purchase returns recorded"
+          icon={RotateCcw}
+          tone="neutral"
+          loading={loading && purchaseReturns.length === 0}
+        />
       </div>
 
       {tab === 'bills' && (
         <DataTable
           data={purchases}
+          loading={loading}
           searchPlaceholder="Search PO number, supplier, invoice ref..."
           searchKeys={['purchaseNumber', 'supplierName', 'supplierInvoiceNumber']}
           emptyTitle={loading ? 'Loading purchase bills...' : 'No purchase bills found'}
@@ -759,6 +800,7 @@ export function PurchasesPage() {
       {tab === 'returns' && (
         <DataTable
           data={purchaseReturns}
+          loading={loading}
           searchPlaceholder="Search debit note, PO, supplier..."
           searchKeys={['returnNumber', 'purchaseNumber', 'supplierName', 'reason']}
           emptyTitle={loading ? 'Loading debit notes...' : 'No purchase returns yet'}
@@ -844,10 +886,10 @@ export function PurchasesPage() {
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Supplier *</label>
-              <select
+              <Select
                 value={form.supplierId}
                 onChange={(e) => setForm({ ...form, supplierId: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
                 <option value="">-- Select Supplier --</option>
                 {suppliers.map((s) => {
@@ -859,7 +901,7 @@ export function PurchasesPage() {
                     </option>
                   );
                 })}
-              </select>
+              </Select>
               {suppliers.length === 0 && (
                 <p className="mt-1 text-[11px] text-amber-700">Create a supplier first in Master Data.</p>
               )}
@@ -887,15 +929,14 @@ export function PurchasesPage() {
 
           {/* Add Product Picker */}
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2 border-t border-slate-200">
-            <select
-              defaultValue=""
+            <Select
+              value=""
               onChange={(e) => {
                 if (e.target.value) {
                   addItemLine(e.target.value);
-                  e.target.value = '';
                 }
               }}
-              className="flex-1 h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-slate-50"
+              className="w-full h-10 px-3 text-[13px] border border-slate-300 rounded-lg bg-slate-50"
             >
               <option value="">+ Select product to add to purchase bill...</option>
               {products
@@ -905,7 +946,7 @@ export function PurchasesPage() {
                     {p.name} {p.variant ? `(${p.variant})` : ''} — {p.trackImei ? 'IMEI Tracked' : 'Qty'} · Cost {formatINR(p.purchasePrice)}
                   </option>
                 ))}
-            </select>
+            </Select>
           </div>
 
           {/* Line Items */}
@@ -917,54 +958,55 @@ export function PurchasesPage() {
             <div className="space-y-3">
               {form.items.map((item, idx) => (
                 <div key={`${item.productId}_${idx}`} className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/40 space-y-2.5">
-                  <div className="grid grid-cols-12 gap-2.5 items-end">
-                    <div className="col-span-12 sm:col-span-4">
-                      <div className="text-[13px] font-medium text-slate-900">{item.productName}</div>
-                      <div className="text-[11.5px] text-slate-500">
+                  <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="col-span-2 sm:col-span-4">
+                      <div className="text-[13.5px] font-semibold text-slate-900">{item.productName}</div>
+                      <div className="text-[12px] text-slate-500">
                         {item.variant || 'Standard'} · HSN {item.hsn} · {item.trackImei ? 'IMEI Serial' : 'Qty Stock'}
                       </div>
                     </div>
-                    <div className="col-span-3 sm:col-span-2">
-                      <label className="block text-[11px] text-slate-500 mb-0.5">Qty</label>
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[11.5px] font-medium text-slate-500 mb-1">Qty</label>
                       <input
                         type="number"
                         min="1"
                         value={item.qty}
                         onChange={(e) => updateLine(idx, { qty: Number(e.target.value) })}
-                        className="w-full h-8 px-2 text-[13px] border border-slate-300 rounded bg-white tabular-nums"
+                        className="w-full h-9.5 px-2.5 text-[13.5px] border border-slate-300 rounded-lg bg-white tabular-nums"
                       />
                     </div>
-                    <div className="col-span-4 sm:col-span-2">
-                      <label className="block text-[11px] text-slate-500 mb-0.5">Cost Price (₹)</label>
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[11.5px] font-medium text-slate-500 mb-1">Cost Price (₹)</label>
                       <input
                         type="number"
                         min="0"
                         step="0.01"
                         value={item.unitPrice}
                         onChange={(e) => updateLine(idx, { unitPrice: Number(e.target.value) })}
-                        className="w-full h-8 px-2 text-[13px] border border-slate-300 rounded bg-white tabular-nums"
+                        className="w-full h-9.5 px-2.5 text-[13.5px] border border-slate-300 rounded-lg bg-white tabular-nums"
                       />
                     </div>
-                    <div className="col-span-3 sm:col-span-2">
-                      <label className="block text-[11px] text-slate-500 mb-0.5">GST %</label>
-                      <select
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[11.5px] font-medium text-slate-500 mb-1">GST %</label>
+                      <Select
                         value={item.gstRate}
                         onChange={(e) => updateLine(idx, { gstRate: Number(e.target.value) })}
-                        className="w-full h-8 px-2 text-[13px] border border-slate-300 rounded bg-white"
+                        className="w-full h-9.5 px-2.5 text-[13.5px] border border-slate-300 rounded-lg bg-white"
                       >
                         {[0, 5, 12, 18, 28].map((r) => (
                           <option key={r} value={r}>{r}%</option>
                         ))}
-                      </select>
+                      </Select>
                     </div>
-                    <div className="col-span-2 flex items-center justify-end gap-2">
-                      <span className="text-[12.5px] font-semibold text-slate-900 tabular-nums">
+                    <div className="col-span-1 sm:col-span-2 flex items-center justify-end gap-2 h-9.5">
+                      <span className="text-[13.5px] font-semibold text-slate-900 tabular-nums">
                         {formatINR(liveTotals.items[idx]?.total || 0)}
                       </span>
                       <button
                         type="button"
                         onClick={() => setForm((p) => ({ ...p, items: p.items.filter((_, i) => i !== idx) }))}
-                        className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                        aria-label="Remove item"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -1036,15 +1078,15 @@ export function PurchasesPage() {
                 </div>
                 <div>
                   <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Mode</label>
-                  <select
+                  <Select
                     value={form.paymentMode}
                     onChange={(e) => setForm({ ...form, paymentMode: e.target.value })}
-                    className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                    className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                   >
                     {PAYMENT_MODES.map((m) => (
                       <option key={m.value} value={m.value}>{m.label}</option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               </div>
             </div>

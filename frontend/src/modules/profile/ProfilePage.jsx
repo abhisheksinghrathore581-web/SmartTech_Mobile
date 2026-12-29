@@ -85,21 +85,21 @@ export function ProfilePage() {
 
       <div className="max-w-4xl space-y-5">
         {/* Account Overview Card */}
-        <section className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
-            <div className="w-14 h-14 rounded-xl bg-[#0F172A] text-white text-[18px] font-bold flex items-center justify-center shrink-0">
+            <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-[#0F172A] to-[#1E293B] text-white text-[18px] font-bold flex items-center justify-center shrink-0 shadow-xs">
               {getInitials(currentUser?.name)}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-[16px] font-semibold text-slate-900 truncate">{currentUser?.name}</h2>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium bg-blue-50 text-[#1D4ED8] border border-blue-200">
+                <h2 className="text-[17px] font-semibold text-slate-900 truncate">{currentUser?.name}</h2>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[12px] font-medium bg-blue-50 text-[#2563EB] border border-blue-200">
                   <Shield className="w-3 h-3" />
                   {currentUser?.role}
                 </span>
               </div>
-              <div className="text-[13px] text-slate-500 mt-0.5 truncate">{currentUser?.email}</div>
-              <div className="text-[12px] text-slate-400 mt-0.5">
+              <div className="text-[13.5px] text-slate-500 mt-0.5 truncate">{currentUser?.email}</div>
+              <div className="text-[12.5px] text-slate-400 mt-0.5">
                 {isPlatformSuperAdmin ? 'Platform Super Admin (Global Access)' : storeName}
                 {currentUser?.lastLogin ? ` · Last login: ${formatDateTime(currentUser.lastLogin)}` : ''}
               </div>
@@ -108,11 +108,14 @@ export function ProfilePage() {
         </section>
 
         {/* Personal & Account Info */}
-        <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
-              <h3 className="text-[15px] font-semibold text-slate-900">Account Information</h3>
-              <p className="text-[12.5px] text-slate-500">
+              <div className="flex items-center gap-2">
+                <User className="w-4.5 h-4.5 text-[#2563EB]" />
+                <h3 className="text-[15.5px] font-semibold text-slate-900">Account Information</h3>
+              </div>
+              <p className="text-[12.5px] text-slate-500 mt-0.5">
                 {isPlatformSuperAdmin
                   ? 'Platform Super Admin accounts are tenant-independent (not tied to a store staff record).'
                   : 'Updates are saved directly to your MongoDB user and staff profile.'}
@@ -134,7 +137,7 @@ export function ProfilePage() {
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      className="w-full h-9.5 pl-9 pr-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
+                      className="w-full h-10 pl-9.5 pr-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
                       placeholder="Enter your name"
                     />
                   </div>
@@ -151,7 +154,7 @@ export function ProfilePage() {
                       type="text"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      className="w-full h-9.5 pl-9 pr-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
+                      className="w-full h-10 pl-9.5 pr-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
                       placeholder="e.g. 9829045120"
                     />
                   </div>
@@ -170,7 +173,7 @@ export function ProfilePage() {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  className="w-full h-9.5 pl-9 pr-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
+                  className="w-full h-10 pl-9.5 pr-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
                   placeholder="you@smarttechmobile.local"
                 />
               </div>
@@ -182,7 +185,7 @@ export function ProfilePage() {
                 type="text"
                 disabled
                 value={currentUser?.role || ''}
-                className="w-full h-9.5 px-3 text-[13px] border border-slate-200 rounded-lg bg-slate-50 text-slate-600"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-200 rounded-lg bg-slate-50 text-slate-600"
               />
             </div>
           </div>
@@ -191,7 +194,7 @@ export function ProfilePage() {
             <button
               type="submit"
               disabled={savingProfile}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-5 min-h-[42px] w-full sm:w-auto text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 rounded-lg shadow-xs transition-colors cursor-pointer"
             >
               <Save className="w-4 h-4" />
               {savingProfile ? 'Saving...' : 'Save Profile'}
@@ -200,16 +203,19 @@ export function ProfilePage() {
         </form>
 
         {/* Change Password */}
-        <form onSubmit={handleChangePassword} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <form onSubmit={handleChangePassword} className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3">
             <div>
-              <h3 className="text-[15px] font-semibold text-slate-900">Change Password</h3>
-              <p className="text-[12.5px] text-slate-500">Verify your current password to update login credentials.</p>
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4.5 h-4.5 text-[#2563EB]" />
+                <h3 className="text-[15.5px] font-semibold text-slate-900">Change Password</h3>
+              </div>
+              <p className="text-[12.5px] text-slate-500 mt-0.5">Verify your current password to update login credentials.</p>
             </div>
             <button
               type="button"
               onClick={() => setShowPasswords((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer shrink-0"
             >
               {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               {showPasswords ? 'Hide' : 'Show'} passwords
@@ -227,7 +233,7 @@ export function ProfilePage() {
                 autoComplete="current-password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
                 placeholder="Enter current password"
               />
             </div>
@@ -242,7 +248,7 @@ export function ProfilePage() {
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
                 placeholder="Min 6 characters"
               />
             </div>
@@ -257,7 +263,7 @@ export function ProfilePage() {
                 autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
+                className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
                 placeholder="Re-enter new password"
               />
             </div>
@@ -267,7 +273,7 @@ export function ProfilePage() {
             <button
               type="submit"
               disabled={savingPassword}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-5 min-h-[42px] w-full sm:w-auto text-[13.5px] font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
             >
               <KeyRound className="w-4 h-4" />
               {savingPassword ? 'Updating...' : 'Update Password'}

@@ -12,6 +12,8 @@ import {
 import { api } from '../../services/api';
 import { useERP } from '../../context/ERPContext';
 import { Modal } from '../../components/ui/Modal';
+import { SkeletonBlock } from '../../components/ui/Skeleton';
+import { Select } from '../../components/ui/Select';
 
 const EMPTY_CREATE_FORM = {
   businessName: '',
@@ -187,8 +189,8 @@ export function TenantManagementPage() {
       {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-[24px] font-bold tracking-tight text-slate-900">Tenant Management</h1>
-          <p className="text-[13.5px] text-slate-500 mt-0.5">
+          <h1 className="text-[24px] sm:text-[26px] font-bold tracking-tight text-slate-900">Tenant Management</h1>
+          <p className="text-[13.5px] sm:text-[14px] text-slate-500 mt-1">
             Create tenants, supervise accounts, and configure permissions.
           </p>
         </div>
@@ -196,7 +198,7 @@ export function TenantManagementPage() {
         <button
           type="button"
           onClick={() => setCreateOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-[13px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer self-start sm:self-auto shrink-0"
+          className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] w-full sm:w-auto text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs transition-colors cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
           Create New Tenant
@@ -204,12 +206,12 @@ export function TenantManagementPage() {
       </div>
 
       {/* Main Card */}
-      <section className="bg-white border border-slate-200/90 rounded-xl p-5 shadow-2xs space-y-4">
+      <section className="bg-white border border-slate-200/90 rounded-xl p-5 shadow-[var(--erp-shadow-xs)] space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Users className="w-4.5 h-4.5 text-slate-700" />
-            <h2 className="text-[15.5px] font-semibold text-slate-900">All Tenants</h2>
-            <span className="px-2 py-0.5 rounded-full text-[11.5px] font-semibold bg-slate-100 text-slate-700 tabular-nums">
+            <Users className="w-4.5 h-4.5 text-[#2563EB]" />
+            <h2 className="text-[16px] font-semibold text-slate-900">All Tenants</h2>
+            <span className="px-2 py-0.5 rounded-full text-[12px] font-semibold bg-slate-100 text-slate-700 tabular-nums">
               {tenants.length}
             </span>
           </div>
@@ -222,26 +224,30 @@ export function TenantManagementPage() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search name or GSTIN..."
-                className="w-full sm:w-64 h-9.5 pl-9 pr-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-200 focus:border-slate-500"
+                className="w-full sm:w-64 h-10 pl-9.5 pr-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
               />
             </div>
 
-            <select
+            <Select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-200 focus:border-slate-500"
+              className="w-full sm:w-auto h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white text-slate-700"
+              aria-label="Filter by status"
             >
               <option value="all">All Statuses</option>
               <option value="active">Active</option>
               <option value="inactive">Inactive</option>
               <option value="suspended">Suspended</option>
-            </select>
+            </Select>
           </div>
         </div>
 
         {/* Tenants List */}
         {loading ? (
-          <div className="py-12 text-center text-[13px] text-slate-500">Loading tenants...</div>
+          <div className="space-y-3">
+            <SkeletonBlock className="h-20 w-full rounded-xl" />
+            <SkeletonBlock className="h-20 w-full rounded-xl" />
+          </div>
         ) : tenants.length === 0 ? (
           <div className="py-12 text-center text-[13px] text-slate-500 border border-dashed border-slate-200 rounded-xl">
             No tenants match the current filter.
@@ -430,11 +436,15 @@ export function TenantManagementPage() {
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Status</label>
-              <select value={editForm.status || 'active'} onChange={(e) => setEditForm({ ...editForm, status: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white">
+              <Select
+                value={editForm.status || 'active'}
+                onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              >
                 <option value="active">Active</option>
                 <option value="inactive">Inactive</option>
                 <option value="suspended">Suspended</option>
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Address</label>
