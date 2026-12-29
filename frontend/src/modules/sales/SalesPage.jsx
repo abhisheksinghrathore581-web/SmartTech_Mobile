@@ -1116,7 +1116,7 @@ export function SalesPage() {
       {tab === 'pos' && (
         <div className="space-y-4">
           {cart.items.length > 0 && (
-            <div className="xl:hidden sticky top-18 z-20 flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/95 backdrop-blur px-3.5 py-2.5 shadow-sm">
+            <div className="xl:hidden sticky top-2 z-20 flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/95 backdrop-blur px-3.5 py-2.5 shadow-sm">
               <div className="min-w-0">
                 <div className="text-[12px] font-medium text-blue-900">
                   {cart.items.length} item{cart.items.length === 1 ? '' : 's'} in bill

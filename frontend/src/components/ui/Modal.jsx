@@ -1,7 +1,18 @@
 import { X } from 'lucide-react';
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 
-export function Modal({ open, onClose, title, subtitle, size = 'lg', children, footer, printClassName = '' }) {
+export function Modal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  size = 'lg',
+  children,
+  footer,
+  printClassName = '',
+  zClassName = 'z-50',
+}) {
   useEffect(() => {
     if (!open) return;
     const prevOverflow = document.body.style.overflow;
@@ -27,9 +38,9 @@ export function Modal({ open, onClose, title, subtitle, size = 'lg', children, f
     full: 'max-w-6xl',
   };
 
-  return (
+  return createPortal(
     <div
-      className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-slate-900/50 backdrop-blur-[2px] erp-fade-in ${printClassName}`}
+      className={`fixed inset-0 ${zClassName} flex items-end sm:items-center justify-center p-0 sm:p-5 bg-slate-900/55 backdrop-blur-[2px] erp-fade-in ${printClassName}`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}
@@ -64,6 +75,7 @@ export function Modal({ open, onClose, title, subtitle, size = 'lg', children, f
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

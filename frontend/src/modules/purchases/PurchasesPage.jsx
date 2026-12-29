@@ -840,7 +840,7 @@ export function PurchasesPage() {
               type="button"
               onClick={() => setFormOpen(false)}
               disabled={saving}
-              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60 transition-colors"
             >
               Cancel
             </button>
@@ -848,7 +848,7 @@ export function PurchasesPage() {
               type="button"
               disabled={!form.items.length || saving}
               onClick={() => handleSave('draft')}
-              className="px-4 py-2 text-[13px] font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50 cursor-pointer"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50 cursor-pointer transition-colors"
             >
               Save as Draft
             </button>
@@ -857,7 +857,7 @@ export function PurchasesPage() {
                 type="button"
                 disabled={!form.items.length || saving}
                 onClick={() => handleSave('received')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-50 cursor-pointer"
+                className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs disabled:opacity-50 cursor-pointer transition-colors"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 {saving ? 'Saving...' : 'Confirm & Add Stock'}
@@ -873,7 +873,7 @@ export function PurchasesPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Purchase No. *</label>
               <input
@@ -881,7 +881,7 @@ export function PurchasesPage() {
                 value={form.purchaseNumber}
                 onChange={(e) => setForm({ ...form, purchaseNumber: e.target.value.toUpperCase() })}
                 placeholder="PO/26-27/001"
-                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+                className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
               />
             </div>
             <div>
@@ -913,7 +913,7 @@ export function PurchasesPage() {
                 value={form.supplierInvoiceNo}
                 onChange={(e) => setForm({ ...form, supplierInvoiceNo: e.target.value })}
                 placeholder="e.g. MTD/26/1209"
-                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+                className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
               />
             </div>
             <div>
@@ -922,7 +922,7 @@ export function PurchasesPage() {
                 type="date"
                 value={form.date}
                 onChange={(e) => setForm({ ...form, date: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
               />
             </div>
           </div>
@@ -951,7 +951,7 @@ export function PurchasesPage() {
 
           {/* Line Items */}
           {form.items.length === 0 ? (
-            <div className="border border-dashed border-slate-300 rounded-lg py-8 text-center text-[13px] text-slate-500">
+            <div className="border border-dashed border-slate-300 rounded-lg py-6 text-center text-[13px] text-slate-500">
               Add one or more phones or accessories above to build this purchase bill.
             </div>
           ) : (
@@ -1060,11 +1060,11 @@ export function PurchasesPage() {
                   type="text"
                   value={form.notes}
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
+                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
                   placeholder="Optional remarks..."
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[12px] font-medium text-slate-700 mb-1">Paid Immediately (₹)</label>
                   <input
@@ -1073,7 +1073,7 @@ export function PurchasesPage() {
                     step="0.01"
                     value={form.initialPaid}
                     onChange={(e) => setForm({ ...form, initialPaid: e.target.value })}
-                    className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
+                    className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
                   />
                 </div>
                 <div>

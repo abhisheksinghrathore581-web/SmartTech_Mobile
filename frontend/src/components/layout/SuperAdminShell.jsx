@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutGrid,
@@ -25,6 +25,13 @@ export function SuperAdminShell() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const scrollContainerRef = useRef(null);
+
+  useEffect(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, [location.pathname]);
 
   const breadcrumbLabel = location.pathname.startsWith('/sa/tenants')
     ? 'Tenant Management'
@@ -137,10 +144,10 @@ export function SuperAdminShell() {
   };
 
   return (
-    <div className="no-print min-h-screen flex bg-[#F8FAFC]">
+    <div className="no-print h-dvh w-full overflow-hidden flex bg-[#F8FAFC]">
       {/* Desktop Sidebar */}
       <aside
-        className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-[width] duration-200 ${
+        className={`hidden lg:block shrink-0 h-full transition-[width] duration-200 ${
           collapsed ? 'w-[72px]' : 'w-[256px]'
         }`}
       >
@@ -161,9 +168,9 @@ export function SuperAdminShell() {
       )}
 
       {/* Main Content Column */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-[64px] bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
+        <header className="h-[64px] bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -257,15 +264,17 @@ export function SuperAdminShell() {
           </div>
         </header>
 
-        {/* Workspace */}
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
-          <div key={location.pathname} className="erp-page-enter">
-            <Outlet />
-          </div>
-        </main>
+        {/* Scrollable Workspace */}
+        <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar">
+          <main className="w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+            <div key={location.pathname} className="erp-page-enter">
+              <Outlet />
+            </div>
+          </main>
+        </div>
 
         {/* Fixed Standard Footer */}
-        <Footer className="sticky bottom-0 z-30" />
+        <Footer className="shrink-0 z-20" />
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Printer, Download, CheckCircle2, Pencil, X, ZoomIn, ZoomOut, RotateCcw, Info } from 'lucide-react';
 import { formatDate, formatINR, getStateName, numberToWordsINR } from '../../utils/format';
 import { downloadInvoicePDF, printInvoiceDocument } from '../../utils/pdfInvoice';
@@ -405,7 +406,7 @@ export function InvoicePreviewModal({
     downloadInvoicePDF({ invoice, customer, settings, totals, paidAmount, balanceAmount });
   };
 
-  return (
+  return createPortal(
     <div className="print-only-container fixed inset-0 z-[70] bg-slate-900/65 flex flex-col">
       {/* Toolbar */}
       <div className="no-print bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -543,6 +544,7 @@ export function InvoicePreviewModal({
           />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

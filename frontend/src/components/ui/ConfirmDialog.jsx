@@ -12,6 +12,7 @@ export function ConfirmDialog({ confirmState, onClose }) {
       open={Boolean(confirmState)}
       onClose={onClose}
       size="sm"
+      zClassName="z-[65]"
       footer={
         <>
           <button
