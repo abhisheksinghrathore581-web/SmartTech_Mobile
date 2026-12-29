@@ -961,5 +961,30 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     const auditLogsRes = await request(app).get('/api/audit-logs').set('Authorization', `Bearer ${ownerToken}`);
     expect(auditLogsRes.status).toBe(200);
     expect(auditLogsRes.body.data.some((l) => l.module === 'staff' && l.action === 'CREATE')).toBe(true);
+
+    // 15. Verify Tenant Profile & TenantSettings GET / PUT persistence
+    const [updTenantRes, updSettingsRes] = await Promise.all([
+      request(app)
+        .put('/api/tenant')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ businessName: 'SmartTech Mobile Pro', state: 'Maharashtra' }),
+      request(app)
+        .put('/api/tenant-settings')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ invoicePrefix: 'SMP/26-27/', gstEnabled: true, invoiceTerms: 'Subject to Ahmedabad jurisdiction.' })
+    ]);
+    expect(updTenantRes.status).toBe(200);
+    expect(updTenantRes.body.data.businessName).toBe('SmartTech Mobile Pro');
+    expect(updSettingsRes.status).toBe(200);
+    expect(updSettingsRes.body.data.invoicePrefix).toBe('SMP/26-27/');
+
+    const [getTenantRes, getSettingsRes] = await Promise.all([
+      request(app).get('/api/tenant').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/tenant-settings').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+    expect(getTenantRes.status).toBe(200);
+    expect(getTenantRes.body.data.state).toBe('Maharashtra');
+    expect(getSettingsRes.status).toBe(200);
+    expect(getSettingsRes.body.data.invoiceTerms).toBe('Subject to Ahmedabad jurisdiction.');
   }, 30000);
 });

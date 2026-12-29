@@ -1,140 +1,382 @@
-import { useState, useRef } from 'react';
-import { Save, Download, Upload, RotateCcw } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Save, Download, RefreshCw } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
+import { api } from '../../services/api';
 import { INDIAN_STATES } from '../../utils/format';
 import { isValidGSTIN } from '../../utils/gst';
 import { PageHeader } from '../../components/ui/PageHeader';
+import { StatusText } from '../../components/ui/StatusText';
+
+const CURRENCY_OPTIONS = ['INR', 'USD', 'EUR', 'GBP', 'AED'];
+const TIMEZONE_OPTIONS = ['Asia/Kolkata', 'UTC', 'Asia/Dubai', 'Asia/Singapore'];
+const DATE_FORMAT_OPTIONS = ['DD/MM/YYYY', 'YYYY-MM-DD', 'MM/DD/YYYY'];
+
+function extractApiError(err, fallback = 'Operation failed.') {
+  if (Array.isArray(err?.errors) && err.errors.length > 0) {
+    return err.errors.map((e) => e.message).join(' ');
+  }
+  return err?.message || fallback;
+}
 
 export function SettingsPage() {
-  const { state, can, updateSettings, exportBackup, importBackup, resetDemoData, requestConfirm, notify } = useERP();
-  const [form, setForm] = useState({ ...state.settings });
-  const fileRef = useRef(null);
+  const { can, notify, refreshDashboard } = useERP();
   const canEdit = can('settings', 'edit');
 
-  const handleSave = (e) => {
+  const [tenantForm, setTenantForm] = useState({
+    businessName: '',
+    ownerName: '',
+    email: '',
+    phone: '',
+    gstin: '',
+    address: '',
+    state: 'Gujarat',
+    status: 'active',
+  });
+
+  const [settingForm, setSettingForm] = useState({
+    currency: 'INR',
+    timezone: 'Asia/Kolkata',
+    dateFormat: 'DD/MM/YYYY',
+    invoicePrefix: 'ST/26-27/',
+    gstEnabled: true,
+    invoiceTerms: '',
+  });
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [formError, setFormError] = useState('');
+
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [tenantRes, settingRes] = await Promise.all([
+        api.tenant.get(),
+        api.tenantSettings.get(),
+      ]);
+
+      const t = tenantRes?.data;
+      if (t) {
+        setTenantForm({
+          businessName: t.businessName || '',
+          ownerName: t.ownerName || '',
+          email: t.email || '',
+          phone: t.phone || '',
+          gstin: t.gstin || '',
+          address: t.address || '',
+          state: t.state || 'Gujarat',
+          status: t.status || 'active',
+        });
+      }
+
+      const s = settingRes?.data;
+      if (s) {
+        setSettingForm({
+          currency: s.currency || 'INR',
+          timezone: s.timezone || 'Asia/Kolkata',
+          dateFormat: s.dateFormat || 'DD/MM/YYYY',
+          invoicePrefix: s.invoicePrefix || 'INV',
+          gstEnabled: s.gstEnabled !== false,
+          invoiceTerms: s.invoiceTerms || '',
+        });
+      }
+    } catch (err) {
+      setLoadError(extractApiError(err, 'Failed to load store settings from database.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  const handleSave = async (e) => {
     e.preventDefault();
-    if (!form.shopName?.trim()) {
-      notify('Shop name is required.', 'error');
+    setFormError('');
+
+    if (!String(tenantForm.businessName || '').trim()) {
+      setFormError('Business / shop name is required.');
       return;
     }
-    if (!isValidGSTIN(form.gstin)) {
-      notify('Please enter a valid 15-character Indian GSTIN.', 'error');
+    if (!String(tenantForm.ownerName || '').trim()) {
+      setFormError('Owner name is required.');
       return;
     }
-    const st = INDIAN_STATES.find((s) => s.code === form.stateCode);
-    updateSettings({
-      ...form,
-      gstin: String(form.gstin || '').trim().toUpperCase(),
-      state: st?.name || form.state,
-    });
+    if (!String(tenantForm.email || '').trim()) {
+      setFormError('Store email is required.');
+      return;
+    }
+    if (String(tenantForm.phone || '').trim().length < 7) {
+      setFormError('Enter a valid store phone number (minimum 7 characters).');
+      return;
+    }
+    if (!isValidGSTIN(tenantForm.gstin)) {
+      setFormError('Please enter a valid 15-character Indian GSTIN.');
+      return;
+    }
+    if (!String(settingForm.invoicePrefix || '').trim()) {
+      setFormError('Invoice prefix is required.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await Promise.all([
+        api.tenant.update({
+          businessName: String(tenantForm.businessName).trim(),
+          ownerName: String(tenantForm.ownerName).trim(),
+          email: String(tenantForm.email).trim(),
+          phone: String(tenantForm.phone).trim(),
+          gstin: String(tenantForm.gstin || '').trim().toUpperCase(),
+          address: String(tenantForm.address || '').trim(),
+          state: tenantForm.state || '',
+        }),
+        api.tenantSettings.upsert({
+          currency: String(settingForm.currency || 'INR').trim().toUpperCase(),
+          timezone: String(settingForm.timezone || 'Asia/Kolkata').trim(),
+          dateFormat: String(settingForm.dateFormat || 'DD/MM/YYYY').trim(),
+          invoicePrefix: String(settingForm.invoicePrefix || 'INV').trim().toUpperCase(),
+          gstEnabled: Boolean(settingForm.gstEnabled),
+          invoiceTerms: String(settingForm.invoiceTerms || '').trim(),
+        }),
+      ]);
+
+      notify('Store profile and settings saved to MongoDB.', 'success');
+      await Promise.all([loadSettings(), refreshDashboard()]);
+    } catch (err) {
+      setFormError(extractApiError(err, 'Failed to save store settings.'));
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleImport = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(reader.result);
-        importBackup(parsed);
-      } catch {
-        notify('Could not parse JSON backup file.', 'error');
-      }
+  const exportConfigSnapshot = () => {
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      tenant: tenantForm,
+      settings: settingForm,
     };
-    reader.readAsText(file);
-    e.target.value = '';
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `smarttech-store-config-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify('Store configuration JSON downloaded.', 'success');
   };
+
+  const selectedStateCode =
+    INDIAN_STATES.find((s) => s.name.toLowerCase() === String(tenantForm.state || '').trim().toLowerCase())?.code || '';
 
   return (
     <div>
       <PageHeader
         title="Settings & Administration"
-        subtitle="Configure shop GST details, invoice numbering, bank information, and localStorage backup/reset"
+        subtitle="Configure live store profile, GST registration, invoice numbering, and regional defaults in MongoDB"
+        actions={
+          <button
+            type="button"
+            onClick={loadSettings}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        }
       />
 
+      {loadError && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadSettings}
+            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       <form onSubmit={handleSave} className="space-y-5 max-w-4xl">
+        {formError && (
+          <div className="text-[13px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-3">
+            {formError}
+          </div>
+        )}
+
         {/* Business Details */}
         <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <h2 className="text-[15px] font-semibold text-slate-900">Store Profile &amp; GST Details</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-[15px] font-semibold text-slate-900">Store Profile &amp; GST Details</h2>
+            <StatusText status={tenantForm.status} />
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Shop Name *</label>
-              <input disabled={!canEdit} type="text" value={form.shopName || ''} onChange={(e) => setForm({ ...form, shopName: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Business / Shop Name *</label>
+              <input
+                disabled={!canEdit || loading}
+                type="text"
+                value={tenantForm.businessName}
+                onChange={(e) => setTenantForm({ ...tenantForm, businessName: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+              />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Financial Year</label>
-              <input disabled={!canEdit} type="text" value={form.financialYear || '2026-27'} onChange={(e) => setForm({ ...form, financialYear: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Owner Name *</label>
+              <input
+                disabled={!canEdit || loading}
+                type="text"
+                value={tenantForm.ownerName}
+                onChange={(e) => setTenantForm({ ...tenantForm, ownerName: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+              />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">GSTIN</label>
-              <input disabled={!canEdit} type="text" value={form.gstin || ''} onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <input
+                disabled={!canEdit || loading}
+                type="text"
+                value={tenantForm.gstin}
+                onChange={(e) => setTenantForm({ ...tenantForm, gstin: e.target.value.toUpperCase() })}
+                placeholder="24AABCS1429B1Z5"
+                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+              />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Home State (for CGST/SGST vs IGST)</label>
-              <select disabled={!canEdit} value={form.stateCode || '08'} onChange={(e) => setForm({ ...form, stateCode: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50">
+              <select
+                disabled={!canEdit || loading}
+                value={tenantForm.state}
+                onChange={(e) => setTenantForm({ ...tenantForm, state: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+              >
                 {INDIAN_STATES.map((s) => (
-                  <option key={s.code} value={s.code}>{s.name} ({s.code})</option>
+                  <option key={s.code} value={s.name}>
+                    {s.name} ({s.code})
+                  </option>
                 ))}
+                {!INDIAN_STATES.some((s) => s.name === tenantForm.state) && tenantForm.state && (
+                  <option value={tenantForm.state}>{tenantForm.state}</option>
+                )}
               </select>
+              {selectedStateCode && (
+                <p className="mt-1 text-[11px] text-slate-400">GST State Code: {selectedStateCode}</p>
+              )}
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Address</label>
-              <input disabled={!canEdit} type="text" value={form.address || ''} onChange={(e) => setForm({ ...form, address: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Store Address</label>
+              <input
+                disabled={!canEdit || loading}
+                type="text"
+                value={tenantForm.address}
+                onChange={(e) => setTenantForm({ ...tenantForm, address: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+              />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">City</label>
-              <input disabled={!canEdit} type="text" value={form.city || ''} onChange={(e) => setForm({ ...form, city: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone *</label>
+              <input
+                disabled={!canEdit || loading}
+                type="text"
+                value={tenantForm.phone}
+                onChange={(e) => setTenantForm({ ...tenantForm, phone: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+              />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Pincode</label>
-              <input disabled={!canEdit} type="text" value={form.pincode || ''} onChange={(e) => setForm({ ...form, pincode: e.target.value })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
-            </div>
-            <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone</label>
-              <input disabled={!canEdit} type="text" value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
-            </div>
-            <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Email</label>
-              <input disabled={!canEdit} type="email" value={form.email || ''} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Store Email *</label>
+              <input
+                disabled={!canEdit || loading}
+                type="email"
+                value={tenantForm.email}
+                onChange={(e) => setTenantForm({ ...tenantForm, email: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+              />
             </div>
           </div>
         </section>
 
-        {/* Numbering & Bank Details */}
+        {/* Regional, Invoice & Tax Configuration */}
         <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <h2 className="text-[15px] font-semibold text-slate-900">Invoice Numbering &amp; Bank Details</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <h2 className="text-[15px] font-semibold text-slate-900">Invoice &amp; Tax Settings</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Invoice Prefix</label>
-              <input disabled={!canEdit} type="text" value={form.invoicePrefix || ''} onChange={(e) => setForm({ ...form, invoicePrefix: e.target.value })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
-            </div>
-            <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Purchase Prefix</label>
-              <input disabled={!canEdit} type="text" value={form.purchasePrefix || ''} onChange={(e) => setForm({ ...form, purchasePrefix: e.target.value })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
-            </div>
-            <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Service Job Prefix</label>
-              <input disabled={!canEdit} type="text" value={form.jobPrefix || ''} onChange={(e) => setForm({ ...form, jobPrefix: e.target.value })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Invoice Prefix *</label>
+              <input
+                disabled={!canEdit || loading}
+                type="text"
+                value={settingForm.invoicePrefix}
+                onChange={(e) => setSettingForm({ ...settingForm, invoicePrefix: e.target.value.toUpperCase() })}
+                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+              />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Bank Name</label>
-              <input disabled={!canEdit} type="text" value={form.bankName || ''} onChange={(e) => setForm({ ...form, bankName: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Currency</label>
+              <select
+                disabled={!canEdit || loading}
+                value={settingForm.currency}
+                onChange={(e) => setSettingForm({ ...settingForm, currency: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+              >
+                {CURRENCY_OPTIONS.map((cur) => (
+                  <option key={cur} value={cur}>{cur}</option>
+                ))}
+              </select>
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Account Number</label>
-              <input disabled={!canEdit} type="text" value={form.accountNumber || ''} onChange={(e) => setForm({ ...form, accountNumber: e.target.value })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Date Format</label>
+              <select
+                disabled={!canEdit || loading}
+                value={settingForm.dateFormat}
+                onChange={(e) => setSettingForm({ ...settingForm, dateFormat: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+              >
+                {DATE_FORMAT_OPTIONS.map((df) => (
+                  <option key={df} value={df}>{df}</option>
+                ))}
+              </select>
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">IFSC Code</label>
-              <input disabled={!canEdit} type="text" value={form.ifscCode || ''} onChange={(e) => setForm({ ...form, ifscCode: e.target.value.toUpperCase() })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Timezone</label>
+              <select
+                disabled={!canEdit || loading}
+                value={settingForm.timezone}
+                onChange={(e) => setSettingForm({ ...settingForm, timezone: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
+              >
+                {TIMEZONE_OPTIONS.map((tz) => (
+                  <option key={tz} value={tz}>{tz}</option>
+                ))}
+              </select>
             </div>
-            <div className="sm:col-span-3">
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">UPI ID (Printed on Invoice)</label>
-              <input disabled={!canEdit} type="text" value={form.upiId || ''} onChange={(e) => setForm({ ...form, upiId: e.target.value })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50" />
+            <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-2">
+              <input
+                id="gstEnabled"
+                type="checkbox"
+                disabled={!canEdit || loading}
+                checked={Boolean(settingForm.gstEnabled)}
+                onChange={(e) => setSettingForm({ ...settingForm, gstEnabled: e.target.checked })}
+                className="rounded border-slate-300"
+              />
+              <label htmlFor="gstEnabled" className="text-[13px] text-slate-700">
+                Enable GST tax calculation on purchases and sales invoices
+              </label>
             </div>
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2 lg:col-span-4">
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Invoice Terms &amp; Conditions</label>
-              <textarea disabled={!canEdit} rows={4} value={form.terms || ''} onChange={(e) => setForm({ ...form, terms: e.target.value })} className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50" />
+              <textarea
+                disabled={!canEdit || loading}
+                rows={4}
+                value={settingForm.invoiceTerms}
+                onChange={(e) => setSettingForm({ ...settingForm, invoiceTerms: e.target.value })}
+                className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg disabled:bg-slate-50"
+                placeholder="Warranty, return, and billing terms displayed on printed tax invoices..."
+              />
             </div>
           </div>
 
@@ -142,56 +384,31 @@ export function SettingsPage() {
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+                disabled={saving || loading}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer disabled:opacity-60"
               >
                 <Save className="w-4 h-4" />
-                Save Store Settings
+                {saving ? 'Saving...' : 'Save Store Settings'}
               </button>
             </div>
           )}
         </section>
 
-        {/* Data Management */}
+        {/* Database & Export */}
         <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-          <h2 className="text-[15px] font-semibold text-slate-900">Data Backup &amp; Demo Reset</h2>
+          <h2 className="text-[15px] font-semibold text-slate-900">Store Configuration Export</h2>
           <p className="text-[12.5px] text-slate-500">
-            All records persist in browser localStorage via a modular storage adapter ready for Node.js, Express, and MongoDB integration.
+            Store profile and settings are persisted directly in MongoDB (`Tenant` and `TenantSetting`). Download a JSON snapshot of your active store configuration below.
           </p>
           <div className="flex flex-wrap items-center gap-2.5 pt-1">
             <button
               type="button"
-              onClick={exportBackup}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              onClick={exportConfigSnapshot}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
             >
               <Download className="w-4 h-4" />
-              Export JSON Backup
-            </button>
-
-            <input ref={fileRef} type="file" accept=".json,application/json" onChange={handleImport} className="hidden" />
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-            >
-              <Upload className="w-4 h-4" />
-              Import JSON Backup
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                requestConfirm({
-                  title: 'Reset all demo data?',
-                  message: 'This restores SmartTech Mobile Store FY 2026-27 sample data and clears custom entries.',
-                  confirmLabel: 'Reset Data',
-                  variant: 'danger',
-                  onConfirm: resetDemoData,
-                })
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Reset Demo Data
+              Export Store Config JSON
             </button>
           </div>
         </section>
