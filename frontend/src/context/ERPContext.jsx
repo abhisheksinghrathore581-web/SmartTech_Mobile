@@ -1,6 +1,8 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { storageService } from '../services/storageService';
 import { api, getAuthToken, clearAuthToken } from '../services/api';
+import { getModulePath, getModuleKeyFromPath, getIntentFromPath } from '../routes/routeConfig';
 import { generateId, todayISO, round2 } from '../utils/format';
 import { isValidIMEI } from '../utils/gst';
 import { getInvoiceTotals, getPurchaseTotals } from '../services/erpCalculations';
@@ -68,6 +70,8 @@ function nextDocNumber(prefix, list, field) {
 }
 
 export function ERPProvider({ children }) {
+  const routerNavigate = useNavigate();
+  const location = useLocation();
   const [state, setState] = useState(() => storageService.loadState());
   const [currentUser, setCurrentUser] = useState(() => {
     const token = getAuthToken();
@@ -78,10 +82,17 @@ export function ERPProvider({ children }) {
   const [dashboardData, setDashboardData] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardError, setDashboardError] = useState(null);
-  const [activeModule, setActiveModule] = useState('dashboard');
-  const [moduleSubIntent, setModuleSubIntent] = useState(null);
+  const activeModule = useMemo(() => getModuleKeyFromPath(location.pathname), [location.pathname]);
+  const [moduleSubIntent, setModuleSubIntent] = useState(() => getIntentFromPath(location.pathname));
   const [toasts, setToasts] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
+
+  useEffect(() => {
+    const pathIntent = getIntentFromPath(location.pathname);
+    if (pathIntent) {
+      setModuleSubIntent(pathIntent);
+    }
+  }, [location.pathname]);
 
   useEffect(() => {
     storageService.saveState(state);
@@ -197,10 +208,14 @@ export function ERPProvider({ children }) {
     setConfirmState(null);
   }, []);
 
-  const navigate = useCallback((moduleKey, intent = null) => {
-    setActiveModule(moduleKey);
-    setModuleSubIntent(intent);
-  }, []);
+  const navigate = useCallback(
+    (moduleKey, intent = null) => {
+      setModuleSubIntent(intent);
+      const targetPath = getModulePath(moduleKey, intent);
+      routerNavigate(targetPath);
+    },
+    [routerNavigate]
+  );
 
   const clearIntent = useCallback(() => {
     setModuleSubIntent(null);
@@ -241,7 +256,9 @@ export function ERPProvider({ children }) {
           };
           setBackendHealth('online');
           setCurrentUser(authenticatedUser);
-          setActiveModule('dashboard');
+          const redirectFrom = location.state?.from?.pathname;
+          const target = redirectFrom && redirectFrom !== '/login' ? redirectFrom : '/dashboard';
+          routerNavigate(target, { replace: true });
           notify(`Signed in as ${authenticatedUser.email} (${authenticatedUser.role})`);
           await refreshDashboard();
           return { ok: true };
@@ -258,7 +275,7 @@ export function ERPProvider({ children }) {
         return { ok: false, error: err.message || 'Invalid email or password.' };
       }
     },
-    [notify, refreshDashboard]
+    [location.state, notify, refreshDashboard, routerNavigate]
   );
 
   const loginAsUser = useCallback(
@@ -270,10 +287,10 @@ export function ERPProvider({ children }) {
       setDashboardData(null);
       setCurrentUser(user);
       const allowed = user.role === 'Owner' || (state.rolePermissions?.[user.role]?.[activeModule] || []).includes('view');
-      if (!allowed) setActiveModule('dashboard');
+      if (!allowed) routerNavigate('/dashboard');
       notify(`Switched account to ${user.name} (${user.role})`);
     },
-    [state.staff, state.rolePermissions, activeModule, notify]
+    [state.staff, state.rolePermissions, activeModule, notify, routerNavigate]
   );
 
   const logout = useCallback(() => {
@@ -283,7 +300,8 @@ export function ERPProvider({ children }) {
     setDashboardError(null);
     setCurrentUser(null);
     storageService.saveSession(null);
-  }, []);
+    routerNavigate('/login', { replace: true });
+  }, [routerNavigate]);
 
   const addLog = useCallback((prev, actionText) => {
     const entry = {
@@ -1111,9 +1129,9 @@ export function ERPProvider({ children }) {
     const fresh = storageService.resetState();
     setState(fresh);
     setCurrentUser(fresh.staff[0]);
-    setActiveModule('dashboard');
+    routerNavigate('/dashboard');
     notify('Demo data reset to factory FY 2026-27 defaults.', 'info');
-  }, [notify]);
+  }, [notify, routerNavigate]);
 
   const value = useMemo(
     () => ({

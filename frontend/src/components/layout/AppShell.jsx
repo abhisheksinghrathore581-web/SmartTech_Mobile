@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { NavLink, Outlet } from 'react-router-dom';
 import {
   LayoutDashboard,
   Database,
@@ -21,6 +22,7 @@ import {
 import { useERP } from '../../context/ERPContext';
 import { BrandLogo } from '../ui/BrandLogo';
 import { Footer } from '../ui/Footer';
+import { MODULE_ROUTES } from '../../routes/routeConfig';
 import { getInitials } from '../../utils/format';
 
 export const NAV_ITEMS = [
@@ -47,11 +49,6 @@ export function AppShell({ children }) {
 
   const visibleNav = NAV_ITEMS.filter((item) => can(item.key, 'view'));
   const currentNav = NAV_ITEMS.find((i) => i.key === activeModule) || NAV_ITEMS[0];
-
-  const handleSelectNav = (key) => {
-    navigate(key);
-    setMobileOpen(false);
-  };
 
   const sidebarContent = (isMobile = false) => {
     const isNarrow = collapsed && !isMobile;
@@ -80,24 +77,30 @@ export function AppShell({ children }) {
         <nav className="flex-1 flex flex-col gap-1 p-2.5 overflow-y-auto">
           {visibleNav.map((item) => {
             const Icon = item.icon;
-            const active = activeModule === item.key;
+            const targetPath = MODULE_ROUTES[item.key] || '/dashboard';
             return (
-              <button
+              <NavLink
                 key={item.key}
-                type="button"
-                onClick={() => handleSelectNav(item.key)}
+                to={targetPath}
+                onClick={() => setMobileOpen(false)}
                 title={isNarrow ? item.label : undefined}
-                className={`w-full flex-1 min-h-[44px] flex items-center gap-3 rounded-lg text-[15px] font-semibold tracking-[-0.01em] transition-colors cursor-pointer ${
-                  isNarrow ? 'justify-center px-2' : 'px-3.5'
-                } ${
-                  active
-                    ? 'bg-[#1D4ED8] text-white'
-                    : 'text-slate-200 hover:bg-slate-800/90 hover:text-white'
-                }`}
+                className={({ isActive }) =>
+                  `w-full flex-1 min-h-[44px] flex items-center gap-3 rounded-lg text-[15px] font-semibold tracking-[-0.01em] transition-colors cursor-pointer ${
+                    isNarrow ? 'justify-center px-2' : 'px-3.5'
+                  } ${
+                    isActive
+                      ? 'bg-[#1D4ED8] text-white'
+                      : 'text-slate-200 hover:bg-slate-800/90 hover:text-white'
+                  }`
+                }
               >
-                <Icon className={`w-[20px] h-[20px] shrink-0 ${active ? 'text-white' : 'text-slate-400'}`} />
-                {!isNarrow && <span className="whitespace-nowrap truncate leading-none">{item.label}</span>}
-              </button>
+                {({ isActive }) => (
+                  <>
+                    <Icon className={`w-[20px] h-[20px] shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
+                    {!isNarrow && <span className="whitespace-nowrap truncate leading-none">{item.label}</span>}
+                  </>
+                )}
+              </NavLink>
             );
           })}
         </nav>
@@ -230,7 +233,7 @@ export function AppShell({ children }) {
         </header>
 
         {/* Full-Width ERP Workspace */}
-        <main className="flex-1 w-full px-4 sm:px-5 py-4">{children}</main>
+        <main className="flex-1 w-full px-4 sm:px-5 py-4">{children || <Outlet />}</main>
 
         {/* Fixed Module Footer */}
         <Footer className="sticky bottom-0 z-30" />

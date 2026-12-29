@@ -1,3 +1,4 @@
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ERPProvider, useERP } from './context/ERPContext';
 import { AppShell } from './components/layout/AppShell';
 import { LoginScreen } from './components/auth/LoginScreen';
@@ -14,59 +15,76 @@ import { ReportsPage } from './modules/reports/ReportsPage';
 import { StaffPage } from './modules/staff/StaffPage';
 import { SettingsPage } from './modules/settings/SettingsPage';
 
-function ERPWorkspace() {
-  const { currentUser, activeModule, toasts, dismissToast, confirmState, closeConfirm, can } = useERP();
+function ModuleRoute({ moduleKey, element }) {
+  const { currentUser, can } = useERP();
 
-  if (!currentUser) {
+  if (!can(moduleKey, 'view')) {
     return (
-      <>
-        <LoginScreen />
-        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-      </>
+      <div className="bg-white border border-slate-200 rounded-lg p-10 text-center">
+        <h2 className="text-[16px] font-semibold text-slate-900">Access Restricted</h2>
+        <p className="text-[13px] text-slate-500 mt-1">
+          Your role ({currentUser?.role}) does not have permission to view this module.
+        </p>
+      </div>
     );
   }
 
-  const renderModule = () => {
-    if (!can(activeModule, 'view')) {
-      return (
-        <div className="bg-white border border-slate-200 rounded-lg p-10 text-center">
-          <h2 className="text-[16px] font-semibold text-slate-900">Access Restricted</h2>
-          <p className="text-[13px] text-slate-500 mt-1">
-            Your role ({currentUser.role}) does not have permission to view this module.
-          </p>
-        </div>
-      );
-    }
+  return element;
+}
 
-    switch (activeModule) {
-      case 'dashboard':
-        return <DashboardPage />;
-      case 'master_data':
-        return <MasterDataPage />;
-      case 'purchases':
-        return <PurchasesPage />;
-      case 'inventory':
-        return <InventoryPage />;
-      case 'sales':
-        return <SalesPage />;
-      case 'warranty':
-        return <WarrantyPage />;
-      case 'accounts':
-        return <AccountsPage />;
-      case 'reports':
-        return <ReportsPage />;
-      case 'staff':
-        return <StaffPage />;
-      case 'settings':
-        return <SettingsPage />;
-      default:
-        return <DashboardPage />;
-    }
-  };
+function ProtectedShell() {
+  const { currentUser } = useERP();
+  const location = useLocation();
+
+  if (!currentUser) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  return <AppShell />;
+}
+
+function PublicLoginRoute() {
+  const { currentUser } = useERP();
+  const location = useLocation();
+
+  if (currentUser) {
+    const redirectFrom = location.state?.from?.pathname;
+    const target = redirectFrom && redirectFrom !== '/login' ? redirectFrom : '/dashboard';
+    return <Navigate to={target} replace />;
+  }
+
+  return <LoginScreen />;
+}
+
+function ERPWorkspace() {
+  const { toasts, dismissToast, confirmState, closeConfirm } = useERP();
 
   return (
     <>
-      <AppShell>{renderModule()}</AppShell>
+      <Routes>
+        <Route path="/login" element={<PublicLoginRoute />} />
+
+        <Route element={<ProtectedShell />}>
+          <Route index element={<Navigate to="/dashboard" replace />} />
+          <Route path="/dashboard" element={<ModuleRoute moduleKey="dashboard" element={<DashboardPage />} />} />
+          <Route path="/master-data" element={<ModuleRoute moduleKey="master_data" element={<MasterDataPage />} />} />
+          <Route path="/purchases" element={<ModuleRoute moduleKey="purchases" element={<PurchasesPage />} />} />
+          <Route path="/purchases/:action" element={<ModuleRoute moduleKey="purchases" element={<PurchasesPage />} />} />
+          <Route path="/inventory" element={<ModuleRoute moduleKey="inventory" element={<InventoryPage />} />} />
+          <Route path="/inventory/:tab" element={<ModuleRoute moduleKey="inventory" element={<InventoryPage />} />} />
+          <Route path="/sales" element={<ModuleRoute moduleKey="sales" element={<SalesPage />} />} />
+          <Route path="/sales/:param" element={<ModuleRoute moduleKey="sales" element={<SalesPage />} />} />
+          <Route path="/warranty" element={<ModuleRoute moduleKey="warranty" element={<WarrantyPage />} />} />
+          <Route path="/accounts" element={<ModuleRoute moduleKey="accounts" element={<AccountsPage />} />} />
+          <Route path="/reports" element={<ModuleRoute moduleKey="reports" element={<ReportsPage />} />} />
+          <Route path="/reports/:tab" element={<ModuleRoute moduleKey="reports" element={<ReportsPage />} />} />
+          <Route path="/staff" element={<ModuleRoute moduleKey="staff" element={<StaffPage />} />} />
+          <Route path="/settings" element={<ModuleRoute moduleKey="settings" element={<SettingsPage />} />} />
+        </Route>
+
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      </Routes>
+
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       <ConfirmDialog confirmState={confirmState} onClose={closeConfirm} />
     </>
