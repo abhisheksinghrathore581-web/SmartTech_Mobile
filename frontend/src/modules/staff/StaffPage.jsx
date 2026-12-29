@@ -1,52 +1,177 @@
-import { useState } from 'react';
-import { Plus, Pencil, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, Pencil, Trash2, RefreshCw } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import { MODULES } from '../../data/seedData';
+import { api } from '../../services/api';
 import { formatDate, formatDateTime, formatINR, todayISO } from '../../utils/format';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { DataTable } from '../../components/ui/DataTable';
 import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
 
-const ROLE_OPTIONS = ['Owner', 'Manager', 'Cashier', 'Inventory Manager'];
-const MODULE_LABELS = {
-  dashboard: 'Dashboard',
-  master_data: 'Master Data',
-  purchases: 'Purchase Management',
-  inventory: 'Inventory Management',
-  sales: 'Sales & Billing',
-  warranty: 'Warranty & Service',
-  accounts: 'Accounts & Payments',
-  reports: 'Reports & Analytics',
-  staff: 'User & Staff',
-  settings: 'Settings & Admin',
-};
+const MODULE_GROUPS = [
+  { key: 'dashboard', label: 'Dashboard', modules: ['dashboard'] },
+  { key: 'master_data', label: 'Master Data', modules: ['product', 'brand', 'category', 'customer', 'supplier'] },
+  { key: 'purchases', label: 'Purchase Management', modules: ['purchase', 'purchase_return'] },
+  { key: 'inventory', label: 'Inventory Management', modules: ['stock_adjustment', 'stock_movement', 'imei'] },
+  { key: 'sales', label: 'Sales & Billing', modules: ['sales', 'sales_return'] },
+  { key: 'warranty', label: 'Warranty & Service', modules: ['service_job'] },
+  { key: 'accounts', label: 'Accounts & Payments', modules: ['payment', 'payment_allocation', 'expense'] },
+  { key: 'reports', label: 'Audit & Compliance Logs', modules: ['audit_log'] },
+  { key: 'staff', label: 'User & Staff', modules: ['staff', 'user', 'role', 'permission'] },
+  { key: 'settings', label: 'Settings & Admin', modules: ['tenant', 'tenant_setting'] },
+];
+
+function extractApiError(err, fallback = 'Operation failed.') {
+  if (Array.isArray(err?.errors) && err.errors.length > 0) {
+    return err.errors.map((e) => e.message).join(' ');
+  }
+  return err?.message || fallback;
+}
+
+async function fetchAllPages(resourceApi, baseParams = {}) {
+  const firstRes = await resourceApi.list({ limit: 100, page: 1, ...baseParams });
+  const rows = Array.isArray(firstRes?.data) ? [...firstRes.data] : [];
+  const totalPages = firstRes?.meta?.totalPages || 1;
+  if (totalPages > 1) {
+    const restResponses = await Promise.all(
+      Array.from({ length: totalPages - 1 }, (_, idx) =>
+        resourceApi.list({ limit: 100, page: idx + 2, ...baseParams })
+      )
+    );
+    for (const res of restResponses) {
+      if (Array.isArray(res?.data)) {
+        rows.push(...res.data);
+      }
+    }
+  }
+  return rows;
+}
 
 export function StaffPage() {
-  const {
-    state,
-    currentUser,
-    can,
-    saveRecord,
-    deleteRecord,
-    updateRolePermissions,
-    requestConfirm,
-    notify,
-  } = useERP();
+  const { currentUser, can, requestConfirm, notify } = useERP();
   const [tab, setTab] = useState('directory');
+
+  const [staffList, setStaffList] = useState([]);
+  const [usersList, setUsersList] = useState([]);
+  const [roles, setRoles] = useState([]);
+  const [allPermissions, setAllPermissions] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({});
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [updatingRoleId, setUpdatingRoleId] = useState(null);
+
+  const loadStaffModule = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [stfRows, usrRows, roleRows, permRes, logRows] = await Promise.all([
+        fetchAllPages(api.staff),
+        fetchAllPages(api.users).catch(() => []),
+        fetchAllPages(api.roles),
+        api.permissions.list(),
+        fetchAllPages(api.auditLogs).catch(() => []),
+      ]);
+
+      setStaffList(stfRows);
+      setUsersList(usrRows);
+      setRoles(roleRows);
+      setAllPermissions(Array.isArray(permRes?.data) ? permRes.data : []);
+      setAuditLogs(
+        logRows.map((log) => ({
+          ...log,
+          id: String(log._id),
+          userEmail: log.userId?.email || 'System',
+          timestamp: log.createdAt,
+        }))
+      );
+    } catch (err) {
+      setLoadError(extractApiError(err, 'Failed to load staff & permissions from database.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadStaffModule();
+  }, [loadStaffModule]);
+
+  const roleMap = useMemo(() => new Map(roles.map((r) => [String(r._id), r])), [roles]);
+
+  // Combine Staff records with any unlinked User accounts (e.g. initial seeded Owner user)
+  const directoryRows = useMemo(() => {
+    const linkedUserIds = new Set();
+    const rows = staffList.map((s) => {
+      const userObj = s.userId && typeof s.userId === 'object' ? s.userId : null;
+      const uid = userObj?._id ? String(userObj._id) : s.userId ? String(s.userId) : '';
+      if (uid) linkedUserIds.add(uid);
+
+      const resolvedRoleId = s.roleId || (userObj?.roleId?._id ? String(userObj.roleId._id) : userObj?.roleId ? String(userObj.roleId) : '');
+      const roleName = s.roleName || roleMap.get(resolvedRoleId)?.name || s.designation || 'Staff';
+
+      return {
+        id: String(s._id),
+        kind: 'staff',
+        staffId: String(s._id),
+        userId: uid || null,
+        name: s.name,
+        email: s.email || userObj?.email || '',
+        phone: s.phone || '',
+        designation: s.designation || '',
+        roleId: resolvedRoleId,
+        roleName,
+        joinedDate: s.joiningDate ? String(s.joiningDate).slice(0, 10) : '',
+        salary: Number(s.salary ?? 0),
+        isActive: s.isActive !== false && userObj?.status !== 'inactive',
+      };
+    });
+
+    for (const u of usersList) {
+      const uid = String(u._id);
+      if (linkedUserIds.has(uid)) continue;
+      const rId = u.roleId?._id ? String(u.roleId._id) : u.roleId ? String(u.roleId) : '';
+      const rName = u.roleId?.name || roleMap.get(rId)?.name || 'User';
+      rows.push({
+        id: `user_${uid}`,
+        kind: 'user_only',
+        staffId: null,
+        userId: uid,
+        name: u.email.split('@')[0],
+        email: u.email,
+        phone: '',
+        designation: rName,
+        roleId: rId,
+        roleName: rName,
+        joinedDate: u.createdAt ? String(u.createdAt).slice(0, 10) : '',
+        salary: 0,
+        isActive: u.status === 'active',
+      });
+    }
+
+    return rows;
+  }, [staffList, usersList, roleMap]);
+
+  const nonOwnerDefaultRole = useMemo(
+    () => roles.find((r) => r.name !== 'Owner') || roles[0],
+    [roles]
+  );
 
   const openNew = () => {
     setEditing(null);
+    setFormError('');
     setForm({
       name: '',
       email: '',
-      password: 'demo',
+      password: '',
       phone: '',
-      role: 'Cashier',
-      active: true,
+      designation: nonOwnerDefaultRole?.name || 'Cashier',
+      roleId: nonOwnerDefaultRole ? String(nonOwnerDefaultRole._id) : '',
+      isActive: true,
       joinedDate: todayISO(),
       salary: 20000,
     });
@@ -55,26 +180,180 @@ export function StaffPage() {
 
   const openEdit = (row) => {
     setEditing(row);
-    setForm({ ...row });
+    setFormError('');
+    setForm({
+      ...row,
+      password: '',
+      joinedDate: row.joinedDate || todayISO(),
+      roleId: row.roleId || (nonOwnerDefaultRole ? String(nonOwnerDefaultRole._id) : ''),
+    });
     setModalOpen(true);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!form.name?.trim() || !form.email?.trim()) {
-      notify('Staff name and email are required.', 'error');
+    setFormError('');
+
+    const name = String(form.name || '').trim();
+    const phone = String(form.phone || '').trim();
+    const email = String(form.email || '').trim().toLowerCase();
+    const password = String(form.password || '');
+    const designation = String(form.designation || roleMap.get(form.roleId)?.name || 'Staff').trim();
+
+    if (!name) {
+      setFormError('Staff name is required.');
       return;
     }
-    saveRecord('staff', { ...form, salary: Number(form.salary) || 0 }, 'Staff Account');
-    setModalOpen(false);
+    if (phone.length < 7 || phone.length > 20) {
+      setFormError('Enter a valid phone number (7 to 20 characters).');
+      return;
+    }
+    if (!form.joinedDate) {
+      setFormError('Joining date is required.');
+      return;
+    }
+    if (!editing && email && !form.roleId) {
+      setFormError('Select a role when creating a login account.');
+      return;
+    }
+    if (!editing && email && password.length < 6) {
+      setFormError('Login password must be at least 6 characters.');
+      return;
+    }
+    if (editing && !editing.userId && email && !form.roleId) {
+      setFormError('Select a role when enabling login access.');
+      return;
+    }
+    if (editing && !editing.userId && email && password.length < 6) {
+      setFormError('Password (min 6 characters) is required to create a new login.');
+      return;
+    }
+    if (editing && password && password.length < 6) {
+      setFormError('New password must be at least 6 characters.');
+      return;
+    }
+
+    setSaving(true);
+    let newlyCreatedUserId = null;
+    try {
+      let linkedUserId = editing?.userId || null;
+
+      if (linkedUserId) {
+        const userPayload = {
+          status: form.isActive ? 'active' : 'inactive',
+        };
+        if (form.roleId) userPayload.roleId = form.roleId;
+        if (email) userPayload.email = email;
+        if (password) userPayload.password = password;
+        await api.users.update(linkedUserId, userPayload);
+      } else if (email) {
+        const userRes = await api.users.create({
+          roleId: form.roleId,
+          email,
+          password,
+          status: form.isActive ? 'active' : 'inactive',
+        });
+        linkedUserId = userRes?.data?._id || null;
+        newlyCreatedUserId = linkedUserId;
+      }
+
+      const staffPayload = {
+        userId: linkedUserId,
+        name,
+        phone,
+        designation,
+        joiningDate: form.joinedDate,
+        salary: Math.max(0, Number(form.salary) || 0),
+        isActive: Boolean(form.isActive),
+      };
+
+      if (editing?.staffId) {
+        await api.staff.update(editing.staffId, staffPayload);
+        notify('Staff account updated.', 'success');
+      } else {
+        await api.staff.create(staffPayload);
+        notify('Staff account saved.', 'success');
+      }
+
+      setModalOpen(false);
+      await loadStaffModule();
+    } catch (err) {
+      if (newlyCreatedUserId) {
+        await api.users.remove(newlyCreatedUserId).catch(() => {});
+      }
+      setFormError(extractApiError(err, 'Failed to save staff account.'));
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const toggleModuleView = (role, modKey) => {
-    if (role === 'Owner') return;
-    const current = state.rolePermissions?.[role]?.[modKey] || [];
-    const next = current.includes('view') ? [] : ['view', ...(modKey === 'sales' ? ['create'] : [])];
-    updateRolePermissions(role, modKey, next);
+  const handleDelete = (row) => {
+    requestConfirm({
+      title: `Remove ${row.name}?`,
+      message: 'This deletes the staff profile and associated login account (if any). Blocked if assigned to service jobs.',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          if (row.staffId) {
+            await api.staff.remove(row.staffId);
+          }
+          if (row.userId && row.userId !== currentUser?.id && row.roleName !== 'Owner') {
+            await api.users.remove(row.userId);
+          }
+          notify(`${row.name} removed.`, 'success');
+          await loadStaffModule();
+        } catch (err) {
+          notify(extractApiError(err, 'Failed to delete staff account.'), 'error');
+        }
+      },
+    });
   };
+
+  const isModuleEnabledForRole = (role, modGroup) => {
+    if (role.name === 'Owner') return true;
+    const perms = role.permissions || [];
+    return perms.some(
+      (p) => modGroup.modules.includes(p.module) && p.action === 'read'
+    );
+  };
+
+  const toggleModuleAccess = async (role, modGroup) => {
+    if (role.name === 'Owner') return;
+    const currentlyEnabled = isModuleEnabledForRole(role, modGroup);
+    const currentPerms = role.permissions || [];
+    const groupModuleSet = new Set(modGroup.modules);
+
+    let nextPermissionIds;
+    if (currentlyEnabled) {
+      nextPermissionIds = currentPerms
+        .filter((p) => !groupModuleSet.has(p.module))
+        .map((p) => String(p._id));
+    } else {
+      const existingIds = new Set(currentPerms.map((p) => String(p._id)));
+      for (const perm of allPermissions) {
+        if (groupModuleSet.has(perm.module)) {
+          existingIds.add(String(perm._id));
+        }
+      }
+      nextPermissionIds = Array.from(existingIds);
+    }
+
+    setUpdatingRoleId(String(role._id));
+    try {
+      await api.roles.assignPermissions(role._id, nextPermissionIds);
+      notify(`Updated ${modGroup.label} access for ${role.name}.`, 'success');
+      await loadStaffModule();
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to update role permissions.'), 'error');
+    } finally {
+      setUpdatingRoleId(null);
+    }
+  };
+
+  const canCreateStaff = can('staff', 'create');
+  const canEditStaff = can('staff', 'edit');
+  const canDeleteStaff = can('staff', 'delete');
 
   return (
     <div>
@@ -82,37 +361,62 @@ export function StaffPage() {
         title="User & Staff Management"
         subtitle="Manage store staff accounts, role-based access control (RBAC), and system activity logs"
         tabs={[
-          { key: 'directory', label: 'Staff Directory', count: state.staff.length },
-          { key: 'roles', label: 'Role Permissions' },
-          { key: 'logs', label: 'Activity Log', count: (state.auditLogs || []).length },
+          { key: 'directory', label: 'Staff Directory', count: directoryRows.length },
+          { key: 'roles', label: 'Role Permissions', count: roles.length },
+          { key: 'logs', label: 'Activity Log', count: auditLogs.length },
         ]}
         activeTab={tab}
         onTabChange={setTab}
         actions={
-          tab === 'directory' &&
-          can('staff', 'create') && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={openNew}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              onClick={loadStaffModule}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
             >
-              <Plus className="w-4 h-4" />
-              Add Staff
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
             </button>
-          )
+            {tab === 'directory' && canCreateStaff && (
+              <button
+                type="button"
+                onClick={openNew}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Add Staff
+              </button>
+            )}
+          </div>
         }
       />
 
+      {loadError && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadStaffModule}
+            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {tab === 'directory' && (
         <DataTable
-          data={state.staff}
-          searchPlaceholder="Search staff name, email, role..."
-          searchKeys={['name', 'email', 'role', 'phone']}
+          data={directoryRows}
+          searchPlaceholder="Search staff name, email, role, phone..."
+          searchKeys={['name', 'email', 'roleName', 'designation', 'phone']}
+          emptyTitle={loading ? 'Loading staff directory...' : 'No staff accounts found'}
+          emptyDescription={loading ? 'Fetching staff and user accounts from MongoDB.' : 'Click "+ Add Staff" to create a staff member or login account.'}
           filters={[
             {
-              key: 'role',
+              key: 'roleName',
               label: 'Role',
-              options: ROLE_OPTIONS.map((r) => ({ value: r, label: r })),
+              options: roles.map((r) => ({ value: r.name, label: r.name })),
             },
           ]}
           columns={[
@@ -123,14 +427,34 @@ export function StaffPage() {
                 <div>
                   <div className="font-medium text-slate-900">
                     {r.name}{' '}
-                    {currentUser?.id === r.id && <span className="text-[11px] text-[#1D4ED8] font-normal">(You)</span>}
+                    {r.userId && currentUser?.id === r.userId && (
+                      <span className="text-[11px] text-[#1D4ED8] font-normal">(You)</span>
+                    )}
+                    {r.kind === 'user_only' && (
+                      <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-normal text-slate-500">
+                        Account Only
+                      </span>
+                    )}
                   </div>
-                  <div className="text-[11.5px] text-slate-500">{r.email}</div>
+                  <div className="text-[11.5px] text-slate-500">
+                    {r.email || 'No login account'}
+                  </div>
                 </div>
               ),
             },
-            { key: 'role', label: 'Role' },
-            { key: 'phone', label: 'Phone', cellClassName: 'font-mono text-[12.5px]' },
+            {
+              key: 'roleName',
+              label: 'Role',
+              render: (r) => (
+                <div>
+                  <div className="text-slate-900">{r.roleName}</div>
+                  {r.designation && r.designation !== r.roleName && (
+                    <div className="text-[11px] text-slate-500">{r.designation}</div>
+                  )}
+                </div>
+              ),
+            },
+            { key: 'phone', label: 'Phone', cellClassName: 'font-mono text-[12.5px]', render: (r) => r.phone || '-' },
             { key: 'joinedDate', label: 'Joined', render: (r) => formatDate(r.joinedDate) },
             {
               key: 'salary',
@@ -139,9 +463,9 @@ export function StaffPage() {
               render: (r) => (r.salary > 0 ? formatINR(r.salary) : '—'),
             },
             {
-              key: 'active',
+              key: 'isActive',
               label: 'Access',
-              render: (r) => <StatusText status={r.active ? 'active' : 'inactive'} />,
+              render: (r) => <StatusText status={r.isActive ? 'active' : 'inactive'} />,
             },
             {
               key: 'actions',
@@ -150,28 +474,22 @@ export function StaffPage() {
               align: 'right',
               render: (r) => (
                 <div className="inline-flex items-center gap-1">
-                  {can('staff', 'edit') && (
+                  {canEditStaff && (
                     <button
                       type="button"
                       onClick={() => openEdit(r)}
                       className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                      title="Edit staff"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {can('staff', 'delete') && r.id !== currentUser?.id && r.role !== 'Owner' && (
+                  {canDeleteStaff && r.userId !== currentUser?.id && r.roleName !== 'Owner' && (
                     <button
                       type="button"
-                      onClick={() =>
-                        requestConfirm({
-                          title: `Remove ${r.name}?`,
-                          message: 'This deletes the staff login account.',
-                          confirmLabel: 'Delete',
-                          variant: 'danger',
-                          onConfirm: () => deleteRecord('staff', r.id, 'Staff Account'),
-                        })
-                      }
+                      onClick={() => handleDelete(r)}
                       className="p-1.5 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                      title="Delete staff"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -187,31 +505,39 @@ export function StaffPage() {
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200">
             <h2 className="text-[14.5px] font-semibold text-slate-900">Module Access Matrix</h2>
-            <p className="text-[12px] text-slate-500">Toggle module visibility per role. Owner retains full unrestricted access.</p>
+            <p className="text-[12px] text-slate-500">
+              Toggle ERP module permissions per role in MongoDB (`RolePermission`). Owner retains full unrestricted access.
+            </p>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-[13px]">
               <thead className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
                 <tr>
                   <th className="px-5 py-3">ERP Module</th>
-                  {ROLE_OPTIONS.map((role) => (
-                    <th key={role} className="px-4 py-3 text-center">{role}</th>
+                  {roles.map((role) => (
+                    <th key={role._id} className="px-4 py-3 text-center whitespace-nowrap">
+                      {role.name}
+                    </th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {MODULES.map((modKey) => (
-                  <tr key={modKey}>
-                    <td className="px-5 py-2.5 font-medium text-slate-800">{MODULE_LABELS[modKey]}</td>
-                    {ROLE_OPTIONS.map((role) => {
-                      const allowed = role === 'Owner' || (state.rolePermissions?.[role]?.[modKey] || []).includes('view');
+                {MODULE_GROUPS.map((modGroup) => (
+                  <tr key={modGroup.key}>
+                    <td className="px-5 py-2.5 font-medium text-slate-800">{modGroup.label}</td>
+                    {roles.map((role) => {
+                      const allowed = isModuleEnabledForRole(role, modGroup);
+                      const disabled =
+                        role.name === 'Owner' ||
+                        !canEditStaff ||
+                        updatingRoleId === String(role._id);
                       return (
-                        <td key={role} className="px-4 py-2.5 text-center">
+                        <td key={role._id} className="px-4 py-2.5 text-center">
                           <input
                             type="checkbox"
                             checked={allowed}
-                            disabled={role === 'Owner' || !can('staff', 'edit')}
-                            onChange={() => toggleModuleView(role, modKey)}
+                            disabled={disabled}
+                            onChange={() => toggleModuleAccess(role, modGroup)}
                             className="w-4 h-4 accent-[#1D4ED8] cursor-pointer disabled:cursor-not-allowed"
                           />
                         </td>
@@ -227,66 +553,184 @@ export function StaffPage() {
 
       {tab === 'logs' && (
         <DataTable
-          data={state.auditLogs || []}
-          searchPlaceholder="Search activity logs..."
-          searchKeys={['user', 'action']}
+          data={auditLogs}
+          searchPlaceholder="Search staff email, module, action, description..."
+          searchKeys={['userEmail', 'module', 'action', 'description']}
+          emptyTitle={loading ? 'Loading activity logs...' : 'No audit logs recorded yet'}
+          emptyDescription={loading ? 'Fetching tenant audit trail from MongoDB.' : 'System actions across modules appear here.'}
           columns={[
-            { key: 'timestamp', label: 'Timestamp', render: (r) => <span className="text-[12px] text-slate-500 whitespace-nowrap">{formatDateTime(r.timestamp)}</span> },
-            { key: 'user', label: 'Staff', render: (r) => <span className="font-medium text-slate-900">{r.user}</span> },
-            { key: 'action', label: 'Activity' },
+            {
+              key: 'timestamp',
+              label: 'Timestamp',
+              render: (r) => (
+                <span className="text-[12px] text-slate-500 whitespace-nowrap">
+                  {formatDateTime(r.timestamp)}
+                </span>
+              ),
+            },
+            {
+              key: 'userEmail',
+              label: 'Staff',
+              render: (r) => <span className="font-medium text-slate-900">{r.userEmail}</span>,
+            },
+            {
+              key: 'module',
+              label: 'Module / Action',
+              render: (r) => (
+                <span className="font-mono text-[11.5px] text-slate-700">
+                  {String(r.module || '').toUpperCase()} · {r.action}
+                </span>
+              ),
+            },
+            { key: 'description', label: 'Activity' },
           ]}
         />
       )}
 
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          if (!saving) setModalOpen(false);
+        }}
         title={editing ? 'Edit Staff Account' : 'Add Staff Account'}
         size="sm"
         footer={
           <>
-            <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              disabled={saving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
               Cancel
             </button>
-            <button type="submit" form="stf-form" className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer">
-              Save Staff
+            <button
+              type="submit"
+              form="stf-form"
+              disabled={saving}
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Staff'}
             </button>
           </>
         }
       >
         <form id="stf-form" onSubmit={handleSubmit} className="space-y-3">
+          {formError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {formError}
+            </div>
+          )}
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Full Name *</label>
-            <input type="text" required value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg" />
-          </div>
-          <div>
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">Email *</label>
-            <input type="email" required value={form.email || ''} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg" />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Role</label>
-              <select value={form.role || 'Cashier'} onChange={(e) => setForm({ ...form, role: e.target.value })} className="w-full h-9 px-2 text-[13px] border border-slate-300 rounded-lg bg-white">
-                {ROLE_OPTIONS.map((r) => <option key={r}>{r}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Login Password</label>
-              <input type="text" value={form.password || ''} onChange={(e) => setForm({ ...form, password: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg" />
-            </div>
+            <input
+              type="text"
+              required
+              value={form.name || ''}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
+            />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone</label>
-              <input type="text" value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone *</label>
+              <input
+                type="text"
+                required
+                value={form.phone || ''}
+                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+                placeholder="9829045120"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Designation *</label>
+              <input
+                type="text"
+                required
+                value={form.designation || ''}
+                onChange={(e) => setForm({ ...form, designation: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
+                placeholder="Sales Executive"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Joining Date *</label>
+              <input
+                type="date"
+                required
+                value={form.joinedDate || ''}
+                onChange={(e) => setForm({ ...form, joinedDate: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Salary (₹/mo)</label>
-              <input type="number" min="0" value={form.salary ?? 0} onChange={(e) => setForm({ ...form, salary: e.target.value })} className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums" />
+              <input
+                type="number"
+                min="0"
+                value={form.salary ?? 0}
+                onChange={(e) => setForm({ ...form, salary: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
+          </div>
+          <div className="pt-2 border-t border-slate-100 space-y-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">
+                Login Email {editing?.userId ? '*' : '(Optional — leave blank if no login needed)'}
+              </label>
+              <input
+                type="email"
+                value={form.email || ''}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
+                placeholder="staff@smarttechmobile.local"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Role</label>
+                <select
+                  value={form.roleId || ''}
+                  onChange={(e) => {
+                    const selectedRole = roleMap.get(e.target.value);
+                    setForm({
+                      ...form,
+                      roleId: e.target.value,
+                      designation: form.designation || selectedRole?.name || '',
+                    });
+                  }}
+                  className="w-full h-9 px-2 text-[13px] border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">-- Select Role --</option>
+                  {roles.map((r) => (
+                    <option key={r._id} value={r._id}>{r.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">
+                  {editing?.userId ? 'New Password (optional)' : 'Password (min 6 chars)'}
+                </label>
+                <input
+                  type="password"
+                  value={form.password || ''}
+                  onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
+                  placeholder={editing?.userId ? 'Leave blank to keep' : '••••••'}
+                />
+              </div>
             </div>
           </div>
           <label className="flex items-center gap-2 text-[13px] text-slate-700 pt-1">
-            <input type="checkbox" checked={Boolean(form.active)} onChange={(e) => setForm({ ...form, active: e.target.checked })} />
+            <input
+              type="checkbox"
+              checked={Boolean(form.isActive)}
+              onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+            />
             Account active (allow login)
           </label>
         </form>

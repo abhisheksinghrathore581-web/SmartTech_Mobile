@@ -18,7 +18,31 @@ async function listRoles(tenantId, query = {}) {
     Role.countDocuments(filter)
   ]);
 
-  return { items, meta: buildPaginationMeta(total, page, limit) };
+  const roleIds = items.map((r) => r._id);
+  const rolePermissions = roleIds.length > 0
+    ? await RolePermission.find({ roleId: { $in: roleIds } })
+        .populate('permissionId', 'module action description')
+        .lean()
+    : [];
+
+  const permsByRoleId = new Map();
+  for (const rp of rolePermissions) {
+    if (!rp.permissionId) continue;
+    const key = String(rp.roleId);
+    if (!permsByRoleId.has(key)) permsByRoleId.set(key, []);
+    permsByRoleId.get(key).push(rp.permissionId);
+  }
+
+  const enrichedItems = items.map((role) => {
+    const perms = permsByRoleId.get(String(role._id)) || [];
+    return {
+      ...role,
+      permissions: perms,
+      permissionIds: perms.map((p) => String(p._id))
+    };
+  });
+
+  return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
 
 async function getRoleWithPermissions(tenantId, roleId) {

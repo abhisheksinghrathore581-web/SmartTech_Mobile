@@ -886,5 +886,80 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
       .delete(`/api/expenses/${expId}`)
       .set('Authorization', `Bearer ${ownerToken}`);
     expect(delExpRes.status).toBe(200);
+
+    // 14. Verify User & Staff Directory, enriched Roles with permissions, RolePermission updates, and AuditLogs
+    const [rolesListRes, permsListRes] = await Promise.all([
+      request(app).get('/api/roles').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/permissions').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+    expect(rolesListRes.status).toBe(200);
+    expect(rolesListRes.body.data.length).toBeGreaterThanOrEqual(6);
+    const managerRole = rolesListRes.body.data.find((r) => r.name === 'Manager');
+    expect(Array.isArray(managerRole.permissions)).toBe(true);
+    expect(Array.isArray(managerRole.permissionIds)).toBe(true);
+    expect(managerRole.permissions.length).toBeGreaterThan(0);
+
+    const dashboardReadPerm = permsListRes.body.data.find((p) => p.module === 'dashboard' && p.action === 'read');
+    expect(dashboardReadPerm).toBeTruthy();
+
+    const newUserRes = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        roleId: managerRole._id,
+        email: 'priya.mgr@smarttech.local',
+        password: 'Password123!'
+      });
+    expect(newUserRes.status).toBe(201);
+    const createdUserId = newUserRes.body.data._id;
+
+    const newStaffRes = await request(app)
+      .post('/api/staff')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        userId: createdUserId,
+        name: 'Priya Rathore',
+        phone: '9829045121',
+        designation: 'Manager',
+        joiningDate: '2026-04-01',
+        salary: 42000
+      });
+    expect(newStaffRes.status).toBe(201);
+    expect(newStaffRes.body.data.email).toBe('priya.mgr@smarttech.local');
+    expect(newStaffRes.body.data.roleName).toBe('Manager');
+    const createdStaffId = newStaffRes.body.data._id;
+
+    const staffListRes = await request(app).get('/api/staff').set('Authorization', `Bearer ${ownerToken}`);
+    expect(staffListRes.status).toBe(200);
+    expect(staffListRes.body.data).toHaveLength(1);
+    expect(staffListRes.body.data[0].roleName).toBe('Manager');
+
+    const updStaffRes = await request(app)
+      .put(`/api/staff/${createdStaffId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ salary: 45000 });
+    expect(updStaffRes.status).toBe(200);
+    expect(updStaffRes.body.data.salary).toBe(45000);
+
+    const updRolePermsRes = await request(app)
+      .put(`/api/roles/${managerRole._id}/permissions`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ permissionIds: [dashboardReadPerm._id] });
+    expect(updRolePermsRes.status).toBe(200);
+    expect(updRolePermsRes.body.data.permissions).toHaveLength(1);
+
+    const delStaffRes = await request(app)
+      .delete(`/api/staff/${createdStaffId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(delStaffRes.status).toBe(200);
+
+    const delUserRes = await request(app)
+      .delete(`/api/users/${createdUserId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(delUserRes.status).toBe(200);
+
+    const auditLogsRes = await request(app).get('/api/audit-logs').set('Authorization', `Bearer ${ownerToken}`);
+    expect(auditLogsRes.status).toBe(200);
+    expect(auditLogsRes.body.data.some((l) => l.module === 'staff' && l.action === 'CREATE')).toBe(true);
   }, 30000);
 });
