@@ -1,0 +1,250 @@
+import axios from 'axios';
+
+const TOKEN_STORAGE_KEY = 'smarttech_mobile_erp_token_v1';
+const DEFAULT_API_BASE_URL = 'http://localhost:5000/api';
+
+function resolveBaseUrl() {
+  const configured =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    import.meta.env.VITE_API_BASE_URL;
+
+  const base = configured ? String(configured).trim() : DEFAULT_API_BASE_URL;
+  return base.replace(/\/+$/, '');
+}
+
+export function getAuthToken() {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearAuthToken() {
+  setAuthToken(null);
+}
+
+/**
+ * Shared Axios instance configured for SmartTech Mobile ERP backend REST APIs.
+ */
+export const apiClient = axios.create({
+  baseURL: resolveBaseUrl(),
+  timeout: 15000,
+  headers: {
+    'Content-Type': 'application/json'
+  }
+});
+
+apiClient.interceptors.request.use(
+  (config) => {
+    const token = getAuthToken();
+    if (token) {
+      config.headers = config.headers || {};
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
+
+apiClient.interceptors.response.use(
+  (response) => response.data,
+  (error) => {
+    const status = error.response?.status ?? null;
+    const payload = error.response?.data;
+    const requestUrl = error.config?.url || '';
+
+    if (status === 401 && !requestUrl.includes('/auth/login')) {
+      clearAuthToken();
+    }
+
+    const normalizedError = new Error(
+      payload?.message || error.message || 'API request failed.'
+    );
+    normalizedError.status = status;
+    normalizedError.errors = payload?.errors || null;
+    normalizedError.data = payload || null;
+    normalizedError.isAxiosError = true;
+
+    return Promise.reject(normalizedError);
+  }
+);
+
+function createResourceApi(basePath, options = {}) {
+  const {
+    canGetById = true,
+    canCreate = true,
+    canUpdate = true,
+    canDelete = true
+  } = options;
+
+  const resource = {
+    list: (params = {}) => apiClient.get(basePath, { params })
+  };
+
+  if (canGetById) {
+    resource.getById = (id) => apiClient.get(`${basePath}/${id}`);
+  }
+  if (canCreate) {
+    resource.create = (payload) => apiClient.post(basePath, payload);
+  }
+  if (canUpdate) {
+    resource.update = (id, payload) => apiClient.put(`${basePath}/${id}`, payload);
+  }
+  if (canDelete) {
+    resource.remove = (id) => apiClient.delete(`${basePath}/${id}`);
+  }
+
+  return resource;
+}
+
+export const healthApi = {
+  check: () => apiClient.get('/health')
+};
+
+export const authApi = {
+  async login(credentials) {
+    const res = await apiClient.post('/auth/login', credentials);
+    if (res?.data?.token) {
+      setAuthToken(res.data.token);
+    }
+    return res;
+  },
+  getMe: () => apiClient.get('/auth/me'),
+  logout: () => {
+    clearAuthToken();
+  }
+};
+
+export const tenantApi = {
+  get: () => apiClient.get('/tenant'),
+  update: (payload) => apiClient.put('/tenant', payload)
+};
+
+export const tenantSettingApi = {
+  get: () => apiClient.get('/tenant-settings'),
+  upsert: (payload) => apiClient.put('/tenant-settings', payload)
+};
+
+export const roleApi = {
+  ...createResourceApi('/roles'),
+  assignPermissions: (id, permissionIds) =>
+    apiClient.put(`/roles/${id}/permissions`, { permissionIds })
+};
+
+export const permissionApi = createResourceApi('/permissions', {
+  canGetById: false,
+  canCreate: false,
+  canUpdate: false,
+  canDelete: false
+});
+
+export const userApi = createResourceApi('/users');
+export const staffApi = createResourceApi('/staff');
+export const brandApi = createResourceApi('/brands');
+export const categoryApi = createResourceApi('/categories');
+export const productApi = createResourceApi('/products');
+export const customerApi = createResourceApi('/customers');
+export const supplierApi = createResourceApi('/suppliers');
+
+export const purchaseApi = createResourceApi('/purchases', {
+  canUpdate: false,
+  canDelete: false
+});
+
+export const purchaseReturnApi = createResourceApi('/purchase-returns', {
+  canUpdate: false,
+  canDelete: false
+});
+
+export const imeiApi = createResourceApi('/imeis', {
+  canDelete: false
+});
+
+export const stockAdjustmentApi = createResourceApi('/stock-adjustments', {
+  canUpdate: false,
+  canDelete: false
+});
+
+export const stockMovementApi = createResourceApi('/stock-movements', {
+  canGetById: false,
+  canCreate: false,
+  canUpdate: false,
+  canDelete: false
+});
+
+export const salesApi = createResourceApi('/sales', {
+  canUpdate: false,
+  canDelete: false
+});
+
+export const salesReturnApi = createResourceApi('/sales-returns', {
+  canUpdate: false,
+  canDelete: false
+});
+
+export const paymentApi = createResourceApi('/payments', {
+  canUpdate: false,
+  canDelete: false
+});
+
+export const paymentAllocationApi = createResourceApi('/payment-allocations', {
+  canGetById: false,
+  canUpdate: false
+});
+
+export const expenseApi = createResourceApi('/expenses');
+export const serviceJobApi = createResourceApi('/service-jobs');
+
+export const auditLogApi = createResourceApi('/audit-logs', {
+  canGetById: false,
+  canCreate: false,
+  canUpdate: false,
+  canDelete: false
+});
+
+export const api = {
+  client: apiClient,
+  health: healthApi,
+  auth: authApi,
+  tenant: tenantApi,
+  tenantSettings: tenantSettingApi,
+  roles: roleApi,
+  permissions: permissionApi,
+  users: userApi,
+  staff: staffApi,
+  brands: brandApi,
+  categories: categoryApi,
+  products: productApi,
+  customers: customerApi,
+  suppliers: supplierApi,
+  purchases: purchaseApi,
+  purchaseReturns: purchaseReturnApi,
+  imeis: imeiApi,
+  stockAdjustments: stockAdjustmentApi,
+  stockMovements: stockMovementApi,
+  sales: salesApi,
+  salesReturns: salesReturnApi,
+  payments: paymentApi,
+  paymentAllocations: paymentAllocationApi,
+  expenses: expenseApi,
+  serviceJobs: serviceJobApi,
+  auditLogs: auditLogApi
+};
+
+export default api;
