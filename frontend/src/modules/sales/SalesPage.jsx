@@ -246,11 +246,11 @@ export function SalesPage() {
         settingRes,
       ] = await Promise.all([
         fetchAllPages(api.sales),
-        fetchAllPages(api.salesReturns),
-        fetchAllPages(api.products),
-        fetchAllPages(api.categories),
-        fetchAllPages(api.customers),
-        fetchAllPages(api.imeis, { status: 'in_stock' }),
+        fetchAllPages(api.salesReturns).catch(() => []),
+        fetchAllPages(api.products).catch(() => []),
+        fetchAllPages(api.categories).catch(() => []),
+        fetchAllPages(api.customers).catch(() => []),
+        fetchAllPages(api.imeis, { status: 'in_stock' }).catch(() => []),
         api.tenant.get().catch(() => null),
         api.tenantSettings.get().catch(() => null),
       ]);

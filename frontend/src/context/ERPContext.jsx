@@ -2,7 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, useMemo } 
 import { useNavigate, useLocation } from 'react-router-dom';
 import { storageService } from '../services/storageService';
 import { api, getAuthToken, clearAuthToken } from '../services/api';
-import { getModulePath, getModuleKeyFromPath, getIntentFromPath } from '../routes/routeConfig';
+import { getModulePath, getModuleKeyFromPath, getIntentFromPath, TENANT_MODULE_ORDER, MODULE_ROUTES } from '../routes/routeConfig';
 import { generateId, todayISO, round2 } from '../utils/format';
 import { isValidIMEI } from '../utils/gst';
 import { getInvoiceTotals, getPurchaseTotals } from '../services/erpCalculations';
@@ -14,12 +14,12 @@ const FRONTEND_TO_BACKEND_MODULE = {
   dashboard: ['dashboard'],
   master_data: ['product', 'brand', 'category', 'customer', 'supplier'],
   purchases: ['purchase', 'purchase_return'],
-  inventory: ['stock_adjustment', 'stock_movement', 'imei', 'product'],
+  inventory: ['stock_adjustment', 'stock_movement', 'imei'],
   sales: ['sales', 'sales_return'],
   warranty: ['service_job'],
   accounts: ['payment', 'payment_allocation', 'expense'],
-  reports: ['sales', 'purchase', 'audit_log'],
-  staff: ['staff', 'user', 'role'],
+  reports: ['audit_log'],
+  staff: ['staff', 'user', 'role', 'permission'],
   settings: ['tenant', 'tenant_setting']
 };
 
@@ -67,6 +67,18 @@ function nextDocNumber(prefix, list, field) {
     if (m) max = Math.max(max, Number(m[1]));
   }
   return `${prefix}${String(max + 1).padStart(3, '0')}`;
+}
+
+function resolveDefaultTenantPath(permissions = [], roleName = '') {
+  if (roleName === 'Super Admin') return '/sa/dashboard';
+  if (!Array.isArray(permissions)) return '/dashboard';
+  for (const moduleKey of TENANT_MODULE_ORDER) {
+    const mapped = FRONTEND_TO_BACKEND_MODULE[moduleKey] || [moduleKey];
+    if (mapped.some((m) => permissions.includes(`${m}:read`))) {
+      return MODULE_ROUTES[moduleKey] || '/dashboard';
+    }
+  }
+  return '/profile';
 }
 
 export function ERPProvider({ children }) {
@@ -150,47 +162,61 @@ export function ERPProvider({ children }) {
 
   useEffect(() => {
     let active = true;
+
+    const syncUserSession = async (shouldLoadDashboard = false) => {
+      const token = getAuthToken();
+      if (!token) return;
+      try {
+        const meRes = await api.auth.getMe();
+        if (!active) return;
+        const profile = meRes?.data;
+        if (profile) {
+          const perms = profile.permissions || [];
+          const mappedUser = {
+            id: profile.id,
+            name: profile.name || profile.staff?.name || profile.email?.split('@')[0] || 'User',
+            email: profile.email,
+            phone: profile.phone || profile.staff?.phone || '',
+            designation: profile.designation || profile.role?.name || '',
+            lastLogin: profile.lastLogin || null,
+            tenant: profile.tenant || null,
+            isPlatformSuperAdmin: Boolean(profile.isPlatformSuperAdmin),
+            role: profile.role?.name || 'Owner',
+            permissions: perms,
+            active: profile.status === 'active',
+            backendAuthenticated: true
+          };
+          setCurrentUser(mappedUser);
+          if (shouldLoadDashboard && !mappedUser.isPlatformSuperAdmin && perms.includes('dashboard:read')) {
+            await refreshDashboard();
+          }
+        }
+      } catch (err) {
+        if (!active) return;
+        if (err && (err.status === 401 || err.status === 403)) {
+          clearAuthToken();
+          saveStoredBackendUser(null);
+          setCurrentUser(null);
+        }
+      }
+    };
+
     (async () => {
       const healthy = await checkBackendHealth();
       if (!active) return;
-
-      const token = getAuthToken();
-      if (healthy && token) {
-        try {
-          const meRes = await api.auth.getMe();
-          if (!active) return;
-          const profile = meRes?.data;
-          if (profile) {
-            const mappedUser = {
-              id: profile.id,
-              name: profile.name || profile.staff?.name || profile.email?.split('@')[0] || 'User',
-              email: profile.email,
-              phone: profile.phone || profile.staff?.phone || '',
-              designation: profile.designation || profile.role?.name || '',
-              lastLogin: profile.lastLogin || null,
-              isPlatformSuperAdmin: Boolean(profile.isPlatformSuperAdmin),
-              role: profile.role?.name || 'Owner',
-              permissions: profile.permissions || [],
-              active: profile.status === 'active',
-              backendAuthenticated: true
-            };
-            setCurrentUser(mappedUser);
-            if (!mappedUser.isPlatformSuperAdmin) {
-              await refreshDashboard();
-            }
-          }
-        } catch (err) {
-          if (!active) return;
-          if (err && err.status === 401) {
-            clearAuthToken();
-            saveStoredBackendUser(null);
-            setCurrentUser(null);
-          }
-        }
+      if (healthy) {
+        await syncUserSession(true);
       }
     })();
+
+    const handleWindowFocus = () => {
+      syncUserSession(false);
+    };
+    window.addEventListener('focus', handleWindowFocus);
+
     return () => {
       active = false;
+      window.removeEventListener('focus', handleWindowFocus);
     };
   }, [checkBackendHealth, refreshDashboard]);
 
@@ -231,12 +257,13 @@ export function ERPProvider({ children }) {
   const can = useCallback(
     (moduleKey, action = 'view') => {
       if (!currentUser) return false;
-      if (currentUser.role === 'Owner' || currentUser.role === 'Super Admin') return true;
+      if (currentUser.role === 'Super Admin' || currentUser.isPlatformSuperAdmin) return true;
       if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
         const mappedModules = FRONTEND_TO_BACKEND_MODULE[moduleKey] || [moduleKey];
         const mappedAction = FRONTEND_TO_BACKEND_ACTION[action] || action;
         return mappedModules.some((m) => currentUser.permissions.includes(`${m}:${mappedAction}`));
       }
+      if (currentUser.role === 'Owner') return true;
       const perms = state.rolePermissions?.[currentUser.role]?.[moduleKey] || [];
       return perms.includes(action);
     },
@@ -245,14 +272,13 @@ export function ERPProvider({ children }) {
 
   // Auth actions — strictly authenticate against backend JWT API
   const login = useCallback(
-    async (email, password, { superAdmin = false } = {}) => {
+    async (email, password) => {
       const normalizedEmail = String(email || '').trim().toLowerCase();
       try {
-        const res = superAdmin
-          ? await api.auth.superAdminLogin({ email: normalizedEmail, password })
-          : await api.auth.login({ email: normalizedEmail, password });
+        const res = await api.auth.login({ email: normalizedEmail, password });
         const backendUser = res?.data?.user;
         if (backendUser) {
+          const perms = backendUser.permissions || [];
           const authenticatedUser = {
             id: backendUser.id,
             name: backendUser.name || backendUser.email.split('@')[0],
@@ -260,21 +286,29 @@ export function ERPProvider({ children }) {
             phone: backendUser.phone || '',
             designation: backendUser.designation || backendUser.role?.name || '',
             lastLogin: backendUser.lastLogin || null,
+            tenant: backendUser.tenant || null,
             isPlatformSuperAdmin: Boolean(backendUser.isPlatformSuperAdmin),
             role: backendUser.role?.name || 'Owner',
-            permissions: backendUser.permissions || [],
+            permissions: perms,
             active: backendUser.status === 'active',
             backendAuthenticated: true
           };
           setBackendHealth('online');
           setCurrentUser(authenticatedUser);
           const redirectFrom = location.state?.from?.pathname;
-          const isAuthRoute = redirectFrom === '/login' || redirectFrom === '/sa/login';
-          const defaultHome = authenticatedUser.isPlatformSuperAdmin ? '/sa/dashboard' : '/dashboard';
-          const target = redirectFrom && !isAuthRoute ? redirectFrom : defaultHome;
+          const isCompatibleRedirect =
+            redirectFrom &&
+            redirectFrom !== '/login' &&
+            (authenticatedUser.isPlatformSuperAdmin
+              ? redirectFrom.startsWith('/sa')
+              : !redirectFrom.startsWith('/sa'));
+          const defaultHome = authenticatedUser.isPlatformSuperAdmin
+            ? '/sa/dashboard'
+            : resolveDefaultTenantPath(perms, authenticatedUser.role);
+          const target = isCompatibleRedirect ? redirectFrom : defaultHome;
           routerNavigate(target, { replace: true });
           notify(`Signed in as ${authenticatedUser.email} (${authenticatedUser.role})`);
-          if (!authenticatedUser.isPlatformSuperAdmin) {
+          if (!authenticatedUser.isPlatformSuperAdmin && perms.includes('dashboard:read')) {
             await refreshDashboard();
           }
           return { ok: true };
@@ -310,15 +344,14 @@ export function ERPProvider({ children }) {
   );
 
   const logout = useCallback(() => {
-    const wasSuperAdmin = currentUser?.role === 'Super Admin';
     api.auth.logout();
     saveStoredBackendUser(null);
     setDashboardData(null);
     setDashboardError(null);
     setCurrentUser(null);
     storageService.saveSession(null);
-    routerNavigate(wasSuperAdmin ? '/sa/login' : '/login', { replace: true });
-  }, [currentUser, routerNavigate]);
+    routerNavigate('/login', { replace: true });
+  }, [routerNavigate]);
 
   const updateProfile = useCallback(
     async (payload) => {
@@ -333,6 +366,7 @@ export function ERPProvider({ children }) {
             phone: profile.phone || profile.staff?.phone || '',
             designation: profile.designation || profile.role?.name || '',
             lastLogin: profile.lastLogin || null,
+            tenant: profile.tenant || currentUser?.tenant || null,
             isPlatformSuperAdmin: Boolean(profile.isPlatformSuperAdmin),
             role: profile.role?.name || currentUser?.role || 'Owner',
             permissions: profile.permissions || currentUser?.permissions || [],
@@ -1225,6 +1259,9 @@ export function ERPProvider({ children }) {
       exportBackup,
       importBackup,
       resetDemoData,
+      defaultTenantPath: currentUser
+        ? resolveDefaultTenantPath(currentUser.permissions || [], currentUser.role)
+        : '/login',
       getInvoiceTotals: (inv) => getInvoiceTotals(inv, state.settings),
       getPurchaseTotals: (po) => getPurchaseTotals(po, state.settings),
     }),

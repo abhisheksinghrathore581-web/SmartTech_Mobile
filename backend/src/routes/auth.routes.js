@@ -8,7 +8,6 @@ const { loginValidator, updateProfileValidator } = require('../validators/auth.v
 const router = express.Router();
 
 router.post('/login', loginValidator, validateRequest, authController.login);
-router.post('/sa/login', loginValidator, validateRequest, authController.superAdminLogin);
 router.get('/me', authenticate, enforceTenantContext, authController.getMe);
 router.put('/profile', authenticate, enforceTenantContext, updateProfileValidator, validateRequest, authController.updateProfile);
 

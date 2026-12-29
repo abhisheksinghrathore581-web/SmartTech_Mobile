@@ -130,8 +130,8 @@ export function WarrantyPage() {
     try {
       const [jobRows, imeiRows, custRows, stfRows] = await Promise.all([
         fetchAllPages(api.serviceJobs),
-        fetchAllPages(api.imeis),
-        fetchAllPages(api.customers),
+        fetchAllPages(api.imeis).catch(() => []),
+        fetchAllPages(api.customers).catch(() => []),
         fetchAllPages(api.staff, { isActive: true }).catch(() => []),
       ]);
 

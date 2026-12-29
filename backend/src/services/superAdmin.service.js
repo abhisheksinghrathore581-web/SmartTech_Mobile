@@ -7,10 +7,23 @@ const RolePermission = require('../models/rolePermission.model');
 const { seedTenantSetting } = require('../seeds/tenantSetting.seed');
 const { seedRoles } = require('../seeds/roles.seed');
 const { seedPermissions } = require('../seeds/permissions.seed');
-const { seedRolePermissions } = require('../seeds/rolePermissions.seed');
+const { ROLE_PERMISSION_MATRIX, seedRolePermissions } = require('../seeds/rolePermissions.seed');
 const { recordAuditLog } = require('./auditLog.service');
 const { ApiError } = require('../utils/apiResponse.util');
 const { assertValidObjectId } = require('../utils/referenceValidator.util');
+
+const ERP_MODULE_MAP = {
+  dashboard: ['dashboard'],
+  master_data: ['product', 'brand', 'category', 'customer', 'supplier'],
+  purchases: ['purchase', 'purchase_return'],
+  inventory: ['stock_adjustment', 'stock_movement', 'imei'],
+  sales: ['sales', 'sales_return'],
+  warranty: ['service_job'],
+  accounts: ['payment', 'payment_allocation', 'expense'],
+  reports: ['audit_log'],
+  staff: ['staff', 'user', 'role', 'permission'],
+  settings: ['tenant', 'tenant_setting']
+};
 
 async function getPlatformOverview() {
   const [
@@ -80,11 +93,25 @@ async function listTenants(query = {}) {
   return tenants.map((t) => ({
     ...t,
     userCount: countByTenant.get(String(t._id)) || 0,
-    adminEmail: adminEmailByTenant.get(String(t._id)) || t.email
+    adminEmail: adminEmailByTenant.get(String(t._id)) || null
   }));
 }
 
 async function createTenantWithBootstrap(actingUserId, data) {
+  const adminEmail = data.adminEmail ? String(data.adminEmail).trim().toLowerCase() : '';
+  const adminPassword = data.adminPassword ? String(data.adminPassword) : '';
+
+  if ((adminEmail && !adminPassword) || (!adminEmail && adminPassword)) {
+    throw new ApiError(400, 'Both Admin Login Email and Admin Password are required to create the initial Owner account.');
+  }
+
+  if (adminEmail) {
+    const existingUser = await User.findOne({ email: adminEmail }).select('_id').lean();
+    if (existingUser) {
+      throw new ApiError(409, 'An account with this Admin Login Email already exists.');
+    }
+  }
+
   const tenant = await Tenant.create({
     businessName: data.businessName,
     ownerName: data.ownerName,
@@ -103,14 +130,14 @@ async function createTenantWithBootstrap(actingUserId, data) {
   ]);
   await seedRolePermissions(roleMap, permissionMap);
 
-  if (data.adminEmail && data.adminPassword) {
+  if (adminEmail && adminPassword) {
     const ownerRole = roleMap.get('Owner');
     if (ownerRole) {
       await User.create({
         tenantId: tenant._id,
         roleId: ownerRole._id,
-        email: data.adminEmail,
-        password: data.adminPassword,
+        email: adminEmail,
+        password: adminPassword,
         status: 'active'
       });
     }
@@ -126,8 +153,8 @@ async function createTenantWithBootstrap(actingUserId, data) {
 
   return {
     ...tenant.toObject(),
-    userCount: data.adminEmail && data.adminPassword ? 1 : 0,
-    adminEmail: data.adminEmail ? String(data.adminEmail).toLowerCase() : tenant.email
+    userCount: adminEmail && adminPassword ? 1 : 0,
+    adminEmail: adminEmail || null
   };
 }
 
@@ -138,6 +165,43 @@ async function updateTenantProfile(actingUserId, tenantId, data) {
     throw new ApiError(404, 'Tenant not found.');
   }
 
+  const nextAdminEmail = data.adminEmail !== undefined
+    ? String(data.adminEmail || '').trim().toLowerCase()
+    : undefined;
+  const nextAdminPassword = data.adminPassword !== undefined
+    ? String(data.adminPassword || '')
+    : undefined;
+
+  let ownerRole = await Role.findOne({ tenantId: tenant._id, name: 'Owner' });
+  let ownerUser = ownerRole
+    ? await User.findOne({ tenantId: tenant._id, roleId: ownerRole._id }).sort({ createdAt: 1 })
+    : null;
+
+  if (ownerUser) {
+    if (nextAdminEmail && nextAdminEmail !== ownerUser.email) {
+      const conflictUser = await User.findOne({
+        email: nextAdminEmail,
+        _id: { $ne: ownerUser._id }
+      })
+        .select('_id')
+        .lean();
+      if (conflictUser) {
+        throw new ApiError(409, 'An account with this Admin Login Email already exists.');
+      }
+    }
+  } else if (nextAdminPassword || nextAdminEmail) {
+    if (!nextAdminEmail || !nextAdminPassword) {
+      throw new ApiError(
+        400,
+        'Both Admin Login Email and Admin Password (min 6 chars) are required to create the initial Owner login.'
+      );
+    }
+    const conflictUser = await User.findOne({ email: nextAdminEmail }).select('_id').lean();
+    if (conflictUser) {
+      throw new ApiError(409, 'An account with this Admin Login Email already exists.');
+    }
+  }
+
   const allowed = ['businessName', 'ownerName', 'email', 'phone', 'gstin', 'address', 'state', 'status'];
   for (const field of allowed) {
     if (data[field] !== undefined) {
@@ -146,15 +210,52 @@ async function updateTenantProfile(actingUserId, tenantId, data) {
   }
   await tenant.save();
 
+  let credentialsUpdated = false;
+  if (ownerUser) {
+    if (nextAdminEmail && nextAdminEmail !== ownerUser.email) {
+      ownerUser.email = nextAdminEmail;
+      credentialsUpdated = true;
+    }
+    if (nextAdminPassword) {
+      ownerUser.password = nextAdminPassword;
+      credentialsUpdated = true;
+    }
+    if (credentialsUpdated) {
+      await ownerUser.save();
+    }
+  } else if (nextAdminEmail && nextAdminPassword) {
+    if (!ownerRole) {
+      const roleMap = await seedRoles(tenant._id);
+      const permissionMap = await seedPermissions();
+      await seedRolePermissions(roleMap, permissionMap);
+      ownerRole = roleMap.get('Owner');
+    }
+    if (ownerRole) {
+      ownerUser = await User.create({
+        tenantId: tenant._id,
+        roleId: ownerRole._id,
+        email: nextAdminEmail,
+        password: nextAdminPassword,
+        status: 'active'
+      });
+      credentialsUpdated = true;
+    }
+  }
+
   await recordAuditLog({
     tenantId: tenant._id,
     userId: actingUserId,
     action: 'UPDATE',
     module: 'tenant',
-    description: `Platform Super Admin updated tenant ${tenant.businessName}`
+    description: credentialsUpdated
+      ? `Platform Super Admin updated tenant ${tenant.businessName} and Owner login credentials`
+      : `Platform Super Admin updated tenant ${tenant.businessName}`
   });
 
-  return tenant;
+  return {
+    ...tenant.toObject(),
+    adminEmail: ownerUser ? ownerUser.email : null
+  };
 }
 
 async function updateTenantStatus(actingUserId, tenantId, status) {
@@ -202,13 +303,30 @@ async function getTenantModulesAndRoles(tenantId) {
     permIdsByRole.get(key).push(String(rp.permissionId));
   }
 
+  const permById = new Map(permissions.map((p) => [String(p._id), p]));
+  const enrichedRoles = roles.map((role) => ({
+    ...role,
+    permissionIds: permIdsByRole.get(String(role._id)) || []
+  }));
+
+  const ownerRole = enrichedRoles.find((r) => r.name === 'Owner') || enrichedRoles[0];
+  const ownerModuleSet = new Set();
+  if (ownerRole) {
+    for (const pid of ownerRole.permissionIds) {
+      const p = permById.get(pid);
+      if (p) ownerModuleSet.add(p.module);
+    }
+  }
+
+  const enabledModules = Object.entries(ERP_MODULE_MAP)
+    .filter(([, backendMods]) => backendMods.some((m) => ownerModuleSet.has(m)))
+    .map(([key]) => key);
+
   return {
     tenant,
     permissions,
-    roles: roles.map((role) => ({
-      ...role,
-      permissionIds: permIdsByRole.get(String(role._id)) || []
-    }))
+    roles: enrichedRoles,
+    enabledModules
   };
 }
 
@@ -245,12 +363,93 @@ async function updateTenantRolePermissions(actingUserId, tenantId, roleId, permi
   return getTenantModulesAndRoles(validTenantId);
 }
 
+async function updateTenantModuleEntitlements(actingUserId, tenantId, enabledModules = []) {
+  const validTenantId = assertValidObjectId(tenantId, 'Tenant ID');
+  const current = await getTenantModulesAndRoles(validTenantId);
+  const { tenant, permissions, roles, enabledModules: prevEnabledModules } = current;
+
+  const prevEnabledSet = new Set(prevEnabledModules);
+  const nextEnabledSet = new Set(
+    (Array.isArray(enabledModules) ? enabledModules : []).filter((key) =>
+      Object.prototype.hasOwnProperty.call(ERP_MODULE_MAP, key)
+    )
+  );
+
+  const enabledBackendModules = new Set();
+  const newlyEnabledBackendModules = new Set();
+  for (const key of nextEnabledSet) {
+    for (const mod of ERP_MODULE_MAP[key]) {
+      enabledBackendModules.add(mod);
+      if (!prevEnabledSet.has(key)) {
+        newlyEnabledBackendModules.add(mod);
+      }
+    }
+  }
+
+  const permById = new Map(permissions.map((p) => [String(p._id), p]));
+  const permByKey = new Map(permissions.map((p) => [`${p.module}:${p.action}`, String(p._id)]));
+
+  for (const role of roles) {
+    let nextIds;
+    if (role.name === 'Owner') {
+      nextIds = permissions
+        .filter((p) => enabledBackendModules.has(p.module))
+        .map((p) => String(p._id));
+    } else {
+      const keptSet = new Set(
+        (role.permissionIds || []).filter((pid) => {
+          const p = permById.get(String(pid));
+          return p && enabledBackendModules.has(p.module);
+        })
+      );
+
+      if (newlyEnabledBackendModules.size > 0) {
+        const matrix = ROLE_PERMISSION_MATRIX[role.name];
+        const restoreList =
+          matrix === '*'
+            ? Array.from(permByKey.keys())
+            : Array.isArray(matrix)
+              ? matrix
+              : [];
+        for (const permKey of restoreList) {
+          const modName = permKey.split(':')[0];
+          if (newlyEnabledBackendModules.has(modName)) {
+            const pid = permByKey.get(permKey);
+            if (pid) keptSet.add(pid);
+          }
+        }
+      }
+
+      nextIds = Array.from(keptSet);
+    }
+
+    await RolePermission.deleteMany({ roleId: role._id });
+    if (nextIds.length > 0) {
+      await RolePermission.insertMany(
+        nextIds.map((permissionId) => ({ roleId: role._id, permissionId }))
+      );
+    }
+  }
+
+  await recordAuditLog({
+    tenantId: validTenantId,
+    userId: actingUserId,
+    action: 'UPDATE',
+    module: 'tenant',
+    description: `Platform Super Admin updated module entitlements for ${tenant.businessName}: ${Array.from(nextEnabledSet).join(', ') || 'none'}`
+  });
+
+  return getTenantModulesAndRoles(validTenantId);
+}
+
 module.exports = {
+  ERP_MODULE_MAP,
   getPlatformOverview,
   listTenants,
   createTenantWithBootstrap,
   updateTenantProfile,
   updateTenantStatus,
   getTenantModulesAndRoles,
-  updateTenantRolePermissions
+  updateTenantRolePermissions,
+  updateTenantModuleEntitlements
 };

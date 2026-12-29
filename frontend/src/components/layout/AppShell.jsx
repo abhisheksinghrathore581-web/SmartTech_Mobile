@@ -54,8 +54,8 @@ export function AppShell({ children }) {
     }
   }, [location.pathname]);
 
-  const tenantName = dashboardData?.tenant?.businessName || state.settings.shopName;
-  const tenantState = dashboardData?.tenant?.state || state.settings.city;
+  const tenantName = currentUser?.tenant?.businessName || dashboardData?.tenant?.businessName || state.settings.shopName;
+  const tenantState = currentUser?.tenant?.state || dashboardData?.tenant?.state || state.settings.city;
 
   const visibleNav = NAV_ITEMS.filter((item) => can(item.key, 'view'));
   const currentNav =

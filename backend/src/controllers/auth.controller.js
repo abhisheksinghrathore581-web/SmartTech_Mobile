@@ -3,23 +3,9 @@ const { sendSuccess } = require('../utils/apiResponse.util');
 const authService = require('../services/auth.service');
 
 const login = asyncHandler(async (req, res) => {
-  const result = await authService.login({
-    ...req.body,
-    forbiddenRole: 'Super Admin'
-  });
+  const result = await authService.login(req.body);
   return sendSuccess(res, {
     message: 'Login successful.',
-    data: result
-  });
-});
-
-const superAdminLogin = asyncHandler(async (req, res) => {
-  const result = await authService.login({
-    ...req.body,
-    requiredRole: 'Super Admin'
-  });
-  return sendSuccess(res, {
-    message: 'Super Admin login successful.',
     data: result
   });
 });
@@ -42,7 +28,6 @@ const updateProfile = asyncHandler(async (req, res) => {
 
 module.exports = {
   login,
-  superAdminLogin,
   getMe,
   updateProfile
 };

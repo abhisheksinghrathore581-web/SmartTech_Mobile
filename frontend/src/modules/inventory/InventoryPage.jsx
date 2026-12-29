@@ -71,11 +71,11 @@ export function InventoryPage() {
     setLoadError('');
     try {
       const [prodRows, brandRows, catRows, imeiRows, adjRows] = await Promise.all([
-        fetchAllPages(api.products),
-        fetchAllPages(api.brands),
-        fetchAllPages(api.categories),
-        fetchAllPages(api.imeis),
-        fetchAllPages(api.stockAdjustments),
+        fetchAllPages(api.products).catch(() => []),
+        fetchAllPages(api.brands).catch(() => []),
+        fetchAllPages(api.categories).catch(() => []),
+        fetchAllPages(api.imeis).catch(() => []),
+        fetchAllPages(api.stockAdjustments).catch(() => []),
       ]);
 
       setProducts(

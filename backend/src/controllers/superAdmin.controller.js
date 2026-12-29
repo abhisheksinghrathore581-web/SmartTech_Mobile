@@ -60,6 +60,18 @@ const updateTenantRolePermissions = asyncHandler(async (req, res) => {
   });
 });
 
+const updateTenantModules = asyncHandler(async (req, res) => {
+  const data = await superAdminService.updateTenantModuleEntitlements(
+    req.user._id,
+    req.params.id,
+    req.body.enabledModules
+  );
+  return sendSuccess(res, {
+    message: 'Tenant module entitlements updated.',
+    data
+  });
+});
+
 module.exports = {
   getOverview,
   listTenants,
@@ -67,5 +79,6 @@ module.exports = {
   updateTenant,
   updateTenantStatus,
   getTenantModules,
-  updateTenantRolePermissions
+  updateTenantRolePermissions,
+  updateTenantModules
 };

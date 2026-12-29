@@ -1,3 +1,16 @@
+export const TENANT_MODULE_ORDER = [
+  'dashboard',
+  'master_data',
+  'purchases',
+  'inventory',
+  'sales',
+  'warranty',
+  'accounts',
+  'reports',
+  'staff',
+  'settings',
+];
+
 export const MODULE_ROUTES = {
   dashboard: '/dashboard',
   master_data: '/master-data',
@@ -41,7 +54,7 @@ export function getModulePath(moduleKey, intent = null) {
  */
 export function getModuleKeyFromPath(pathname = '') {
   const clean = String(pathname).toLowerCase().replace(/\/+$/, '') || '/';
-  if (clean === '/' || clean === '/login' || clean === '/sa/login') return 'dashboard';
+  if (clean === '/' || clean === '/login') return 'dashboard';
   if (clean === '/sa/dashboard') return 'sa_dashboard';
   if (clean === '/sa/tenants') return 'sa_tenants';
   if (clean === '/sa/profile') return 'sa_profile';

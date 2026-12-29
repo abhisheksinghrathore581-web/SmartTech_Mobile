@@ -91,7 +91,7 @@ export function ProfilePage() {
         subtitle="Manage your personal account details, contact number, and login password"
       />
 
-      <div className="max-w-4xl space-y-5">
+      <div className="w-full space-y-5">
         {/* Account Overview Card */}
         <section className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">

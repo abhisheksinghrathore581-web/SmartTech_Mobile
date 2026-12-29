@@ -74,12 +74,12 @@ export function ReportsPage() {
         prRows,
         prodRows,
       ] = await Promise.all([
-        api.dashboard.get(),
-        fetchAllPages(api.sales),
-        fetchAllPages(api.salesReturns),
-        fetchAllPages(api.purchases),
-        fetchAllPages(api.purchaseReturns),
-        fetchAllPages(api.products),
+        api.dashboard.get().catch(() => null),
+        fetchAllPages(api.sales).catch(() => []),
+        fetchAllPages(api.salesReturns).catch(() => []),
+        fetchAllPages(api.purchases).catch(() => []),
+        fetchAllPages(api.purchaseReturns).catch(() => []),
+        fetchAllPages(api.products).catch(() => []),
       ]);
 
       setDashboard(dashRes?.data || null);

@@ -9,9 +9,8 @@ const { recordAuditLog } = require('./auditLog.service');
 
 /**
  * Authenticate a user by email and password and issue a JWT token.
- * Optionally restricts portal access by requiredRole or forbiddenRole.
  */
-async function login({ email, password, requiredRole = null, forbiddenRole = null }) {
+async function login({ email, password }) {
   const normalizedEmail = String(email).trim().toLowerCase();
 
   const user = await User.findOne({ email: normalizedEmail }).select('+password');
@@ -35,31 +34,32 @@ async function login({ email, password, requiredRole = null, forbiddenRole = nul
 
   let isPlatformSuperAdmin = false;
   let staff = null;
+  let tenantRecord = null;
   if (user.tenantId) {
     if (!role.tenantId || String(role.tenantId) !== String(user.tenantId)) {
       throw new ApiError(403, 'Assigned role does not belong to the user tenant.');
     }
     const [tenant, linkedStaff] = await Promise.all([
-      Tenant.findById(user.tenantId),
+      Tenant.findById(user.tenantId).lean(),
       Staff.findOne({ tenantId: user.tenantId, userId: user._id }).lean()
     ]);
     if (!tenant || tenant.status !== 'active') {
       throw new ApiError(403, 'Tenant account is inactive.');
     }
+    tenantRecord = {
+      _id: tenant._id,
+      businessName: tenant.businessName,
+      ownerName: tenant.ownerName,
+      email: tenant.email,
+      state: tenant.state,
+      status: tenant.status
+    };
     staff = linkedStaff;
   } else {
     if (role.name !== 'Super Admin' || role.tenantId !== null) {
       throw new ApiError(403, 'User is missing a valid tenant assignment.');
     }
     isPlatformSuperAdmin = true;
-  }
-
-  if (requiredRole && role.name !== requiredRole) {
-    throw new ApiError(403, `Access denied. ${requiredRole} privileges are required for this portal.`);
-  }
-
-  if (forbiddenRole && role.name === forbiddenRole) {
-    throw new ApiError(401, 'Invalid credentials.');
   }
 
   user.lastLogin = new Date();
@@ -98,6 +98,7 @@ async function login({ email, password, requiredRole = null, forbiddenRole = nul
       status: user.status,
       lastLogin: user.lastLogin,
       tenantId: user.tenantId || null,
+      tenant: tenantRecord,
       isPlatformSuperAdmin,
       role: {
         id: role._id,
@@ -113,7 +114,7 @@ async function login({ email, password, requiredRole = null, forbiddenRole = nul
  */
 async function getCurrentUserContext(userId) {
   const user = await User.findById(userId)
-    .populate('tenantId', 'businessName ownerName email status')
+    .populate('tenantId', 'businessName ownerName email state status')
     .populate('roleId', 'name description isActive');
 
   if (!user) {

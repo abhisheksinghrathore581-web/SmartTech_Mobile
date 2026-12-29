@@ -174,9 +174,9 @@ export function PurchasesPage() {
     try {
       const [poRows, retRows, supRows, prodRows] = await Promise.all([
         fetchAllPages(api.purchases),
-        fetchAllPages(api.purchaseReturns),
-        fetchAllPages(api.suppliers),
-        fetchAllPages(api.products),
+        fetchAllPages(api.purchaseReturns).catch(() => []),
+        fetchAllPages(api.suppliers).catch(() => []),
+        fetchAllPages(api.products).catch(() => []),
       ]);
       setPurchases(poRows.map(normalizePurchase));
       setPurchaseReturns(retRows.map(normalizePurchaseReturn));

@@ -126,25 +126,18 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
       .send({ name: 'Unauthorized Supplier', phone: '9876543210' });
     expect(forbiddenRes.status).toBe(403);
 
-    // Seeded Super Admin can log in via /api/auth/sa/login; non-Super Admin is rejected with 403
-    const nonSuperPortalRes = await request(app)
-      .post('/api/auth/sa/login')
-      .send({ email: 'sales@smarttech.local', password: 'SalesPass123!' });
-    expect(nonSuperPortalRes.status).toBe(403);
-
     if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD) {
-      // Super Admin must be rejected on standard store login (/api/auth/login)
-      const superNormalLoginRes = await request(app)
-        .post('/api/auth/login')
+      // Dedicated /api/auth/sa/login route is removed; Super Admin logs in via unified /api/auth/login
+      const removedPortalRes = await request(app)
+        .post('/api/auth/sa/login')
         .send({
           email: process.env.SEED_SUPER_ADMIN_EMAIL,
           password: process.env.SEED_SUPER_ADMIN_PASSWORD
         });
-      expect(superNormalLoginRes.status).toBe(401);
-      expect(superNormalLoginRes.body.message).toBe('Invalid credentials.');
+      expect(removedPortalRes.status).toBe(404);
 
       const superLoginRes = await request(app)
-        .post('/api/auth/sa/login')
+        .post('/api/auth/login')
         .send({
           email: process.env.SEED_SUPER_ADMIN_EMAIL,
           password: process.env.SEED_SUPER_ADMIN_PASSWORD
@@ -202,6 +195,129 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
         .set('Authorization', `Bearer ${saToken}`);
       expect(modulesRes.status).toBe(200);
       expect(modulesRes.body.data.roles.length).toBeGreaterThanOrEqual(6);
+      expect(modulesRes.body.data.enabledModules).toContain('warranty');
+
+      const updateModulesRes = await request(app)
+        .put(`/api/sa/tenants/${createdTenantId}/modules`)
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({
+          enabledModules: modulesRes.body.data.enabledModules.filter((m) => m !== 'warranty')
+        });
+      expect(updateModulesRes.status).toBe(200);
+      expect(updateModulesRes.body.data.enabledModules).not.toContain('warranty');
+
+      // Disabled module is blocked for that tenant's Owner login and API calls
+      const activateRes = await request(app)
+        .patch(`/api/sa/tenants/${createdTenantId}/status`)
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({ status: 'active' });
+      expect(activateRes.status).toBe(200);
+
+      const tenantOwnerLoginRes = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'amit@mobilehub.local', password: 'Password123!' });
+      expect(tenantOwnerLoginRes.status).toBe(200);
+      const tenantOwnerToken = tenantOwnerLoginRes.body.data.token;
+      expect(tenantOwnerLoginRes.body.data.user.permissions.some((p) => p.startsWith('service_job:'))).toBe(false);
+
+      const blockedServiceJobsRes = await request(app)
+        .get('/api/service-jobs')
+        .set('Authorization', `Bearer ${tenantOwnerToken}`);
+      expect(blockedServiceJobsRes.status).toBe(403);
+
+      const serviceJobReadPerm = modulesRes.body.data.permissions.find(
+        (p) => p.module === 'service_job' && p.action === 'read'
+      );
+      const tenantManagerRole = modulesRes.body.data.roles.find((r) => r.name === 'Manager');
+      if (serviceJobReadPerm && tenantManagerRole) {
+        const escalateRes = await request(app)
+          .put(`/api/roles/${tenantManagerRole._id}/permissions`)
+          .set('Authorization', `Bearer ${tenantOwnerToken}`)
+          .send({ permissionIds: [serviceJobReadPerm._id] });
+        expect(escalateRes.status).toBe(403);
+      }
+
+      // Re-enabling module restores access cleanly
+      const restoreModulesRes = await request(app)
+        .put(`/api/sa/tenants/${createdTenantId}/modules`)
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({ enabledModules: modulesRes.body.data.enabledModules });
+      expect(restoreModulesRes.status).toBe(200);
+      expect(restoreModulesRes.body.data.enabledModules).toContain('warranty');
+
+      // Creating a tenant rejects mismatched adminEmail/adminPassword pairs and duplicate adminEmail before creating tenant
+      const partialCredsRes = await request(app)
+        .post('/api/sa/tenants')
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({
+          businessName: 'Partial Mobile Store',
+          ownerName: 'Test Owner',
+          email: 'partial@mobilehub.local',
+          phone: '9822222233',
+          adminPassword: 'Password123!'
+        });
+      expect(partialCredsRes.status).toBe(400);
+
+      const dupAdminEmailRes = await request(app)
+        .post('/api/sa/tenants')
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({
+          businessName: 'Duplicate Login Store',
+          ownerName: 'Test Owner',
+          email: 'dup@mobilehub.local',
+          phone: '9822222244',
+          adminEmail: 'amit@mobilehub.local',
+          adminPassword: 'Password123!'
+        });
+      expect(dupAdminEmailRes.status).toBe(409);
+
+      // Dotted Gmail addresses are preserved consistently across tenant creation and /api/auth/login
+      const dottedTenantRes = await request(app)
+        .post('/api/sa/tenants')
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({
+          businessName: 'Dotted Gmail Mobile',
+          ownerName: 'Ravi Verma',
+          email: 'store.dotted@gmail.com',
+          phone: '9822222255',
+          adminEmail: 'Ravi.Verma@Gmail.com',
+          adminPassword: 'Password123!'
+        });
+      expect(dottedTenantRes.status).toBe(201);
+      expect(dottedTenantRes.body.data.adminEmail).toBe('ravi.verma@gmail.com');
+
+      const dottedLoginRes = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'ravi.verma@gmail.com', password: 'Password123!' });
+      expect(dottedLoginRes.status).toBe(200);
+      expect(dottedLoginRes.body.data.user.email).toBe('ravi.verma@gmail.com');
+
+      // Super Admin can change a tenant Owner's password and login email via Edit Tenant Profile
+      const dottedTenantId = dottedTenantRes.body.data._id;
+      const updatePwdRes = await request(app)
+        .put(`/api/sa/tenants/${dottedTenantId}`)
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({
+          businessName: 'Dotted Gmail Mobile',
+          ownerName: 'Ravi Verma',
+          email: 'store.dotted@gmail.com',
+          phone: '9822222255',
+          adminEmail: 'ravi.owner@gmail.com',
+          adminPassword: 'NewTenantPass99!'
+        });
+      expect(updatePwdRes.status).toBe(200);
+      expect(updatePwdRes.body.data.adminEmail).toBe('ravi.owner@gmail.com');
+
+      const oldPwdLoginRes = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'ravi.verma@gmail.com', password: 'Password123!' });
+      expect(oldPwdLoginRes.status).toBe(401);
+
+      const newPwdLoginRes = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'ravi.owner@gmail.com', password: 'NewTenantPass99!' });
+      expect(newPwdLoginRes.status).toBe(200);
+      expect(newPwdLoginRes.body.data.user.email).toBe('ravi.owner@gmail.com');
     }
 
     // Authenticated user can view and edit own profile and change password

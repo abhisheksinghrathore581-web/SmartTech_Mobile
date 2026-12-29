@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { useERP } from '../../context/ERPContext';
 
 /**
- * Shared authentication form state and submission handler for Store and Super Admin portals.
+ * Shared authentication form state and submission handler.
  */
-export function useLoginForm({ superAdmin = false } = {}) {
+export function useLoginForm() {
   const { login, backendHealth, checkBackendHealth } = useERP();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -21,7 +21,7 @@ export function useLoginForm({ superAdmin = false } = {}) {
     }
     setSubmitting(true);
     try {
-      const res = await login(email, password, { superAdmin });
+      const res = await login(email, password);
       if (!res.ok) setError(res.error);
     } finally {
       setSubmitting(false);

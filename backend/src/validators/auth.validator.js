@@ -1,5 +1,7 @@
 const { body } = require('express-validator');
 
+const sanitizeEmail = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : value);
+
 const loginValidator = [
   body('email')
     .trim()
@@ -7,7 +9,7 @@ const loginValidator = [
     .withMessage('Email is required.')
     .isEmail()
     .withMessage('Valid email address is required.')
-    .normalizeEmail(),
+    .customSanitizer(sanitizeEmail),
   body('password')
     .isString()
     .notEmpty()
@@ -20,7 +22,7 @@ const updateProfileValidator = [
     .trim()
     .isEmail()
     .withMessage('Valid email address is required.')
-    .normalizeEmail(),
+    .customSanitizer(sanitizeEmail),
   body('name')
     .optional()
     .trim()

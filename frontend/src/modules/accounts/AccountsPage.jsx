@@ -118,14 +118,14 @@ export function AccountsPage() {
         poRows,
         prRows,
       ] = await Promise.all([
-        fetchAllPages(api.customers),
-        fetchAllPages(api.suppliers),
+        fetchAllPages(api.customers).catch(() => []),
+        fetchAllPages(api.suppliers).catch(() => []),
         fetchAllPages(api.payments),
-        fetchAllPages(api.expenses),
-        fetchAllPages(api.sales),
-        fetchAllPages(api.salesReturns),
-        fetchAllPages(api.purchases),
-        fetchAllPages(api.purchaseReturns),
+        fetchAllPages(api.expenses).catch(() => []),
+        fetchAllPages(api.sales).catch(() => []),
+        fetchAllPages(api.salesReturns).catch(() => []),
+        fetchAllPages(api.purchases).catch(() => []),
+        fetchAllPages(api.purchaseReturns).catch(() => []),
       ]);
 
       const normCusts = custRows.map((c) => ({

@@ -8,6 +8,8 @@ import {
   SquarePen,
   AlertOctagon,
   CheckCircle2,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useERP } from '../../context/ERPContext';
@@ -27,6 +29,19 @@ const EMPTY_CREATE_FORM = {
   adminPassword: '',
 };
 
+const ERP_MODULES = [
+  { key: 'dashboard', name: 'Dashboard', description: 'Store KPIs, sales & purchase overview, low-stock alerts' },
+  { key: 'master_data', name: 'Master Data', description: 'Brand, Category, Product, Customer, Supplier' },
+  { key: 'purchases', name: 'Purchase', description: 'Purchase Bills, Purchase Items, Purchase Return' },
+  { key: 'inventory', name: 'Inventory', description: 'IMEI Registry, Stock Adjustment, Stock Movement' },
+  { key: 'sales', name: 'Sales', description: 'POS Counter, GST Invoices, Sales Return' },
+  { key: 'warranty', name: 'Warranty & Service', description: 'IMEI Warranty Lookup, Repair Service Jobs' },
+  { key: 'accounts', name: 'Accounting', description: 'Payment, Payment Allocation, Operating Expenses' },
+  { key: 'reports', name: 'Reports & Analytics', description: 'Sales Register, GST Summary, P&L, Audit Log' },
+  { key: 'staff', name: 'User & Staff', description: 'Staff Directory, User Accounts, Role Permissions' },
+  { key: 'settings', name: 'Settings & Admin', description: 'Store Profile, GST Registration, Invoice Settings' },
+];
+
 export function TenantManagementPage() {
   const { notify, requestConfirm } = useERP();
   const [tenants, setTenants] = useState([]);
@@ -36,15 +51,16 @@ export function TenantManagementPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm, setCreateForm] = useState(EMPTY_CREATE_FORM);
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [savingCreate, setSavingCreate] = useState(false);
 
   const [editTenant, setEditTenant] = useState(null);
   const [editForm, setEditForm] = useState({});
+  const [showEditPassword, setShowEditPassword] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [modulesModal, setModulesModal] = useState(null);
-  const [selectedRoleId, setSelectedRoleId] = useState('');
-  const [selectedPermIds, setSelectedPermIds] = useState([]);
+  const [enabledModules, setEnabledModules] = useState([]);
   const [savingModules, setSavingModules] = useState(false);
 
   const fetchTenants = useCallback(async () => {
@@ -72,6 +88,12 @@ export function TenantManagementPage() {
       notify('Phone number must be exactly 10 digits.', 'error');
       return;
     }
+    const adminEmailTrimmed = String(createForm.adminEmail || '').trim();
+    const adminPasswordRaw = String(createForm.adminPassword || '');
+    if ((adminEmailTrimmed && adminPasswordRaw.length < 6) || (!adminEmailTrimmed && adminPasswordRaw)) {
+      notify('Provide both Admin Login Email and a password (min 6 chars) to create the owner login.', 'error');
+      return;
+    }
     setSavingCreate(true);
     try {
       await api.sa.createTenant({
@@ -80,6 +102,7 @@ export function TenantManagementPage() {
       });
       notify('Tenant organization created successfully.');
       setCreateOpen(false);
+      setShowAdminPassword(false);
       setCreateForm(EMPTY_CREATE_FORM);
       await fetchTenants();
     } catch (err) {
@@ -91,6 +114,7 @@ export function TenantManagementPage() {
 
   const openEditModal = (tenant) => {
     setEditTenant(tenant);
+    setShowEditPassword(false);
     setEditForm({
       businessName: tenant.businessName || '',
       ownerName: tenant.ownerName || '',
@@ -100,6 +124,8 @@ export function TenantManagementPage() {
       state: tenant.state || '',
       address: tenant.address || '',
       status: tenant.status || 'active',
+      adminEmail: tenant.adminEmail || '',
+      adminPassword: '',
     });
   };
 
@@ -110,14 +136,43 @@ export function TenantManagementPage() {
       notify('Phone number must be exactly 10 digits.', 'error');
       return;
     }
+    const adminEmailTrimmed = String(editForm.adminEmail || '').trim();
+    const adminPasswordRaw = String(editForm.adminPassword || '');
+    if (adminPasswordRaw && adminPasswordRaw.length < 6) {
+      notify('New admin password must be at least 6 characters.', 'error');
+      return;
+    }
+    if (!editTenant.adminEmail && adminPasswordRaw && !adminEmailTrimmed) {
+      notify('Provide an Admin Login Email to create the initial owner login.', 'error');
+      return;
+    }
+    if (!editTenant.adminEmail && adminEmailTrimmed && !adminPasswordRaw) {
+      notify('Provide a password (min 6 chars) to create the initial owner login.', 'error');
+      return;
+    }
+
     setSavingEdit(true);
     try {
-      await api.sa.updateTenant(editTenant._id, {
-        ...editForm,
+      const payload = {
+        businessName: editForm.businessName,
+        ownerName: editForm.ownerName,
+        email: editForm.email,
         phone: String(editForm.phone).trim(),
-      });
-      notify('Tenant profile updated.');
+        gstin: editForm.gstin,
+        state: editForm.state,
+        address: editForm.address,
+        status: editForm.status,
+      };
+      if (adminEmailTrimmed) {
+        payload.adminEmail = adminEmailTrimmed;
+      }
+      if (adminPasswordRaw) {
+        payload.adminPassword = adminPasswordRaw;
+      }
+      await api.sa.updateTenant(editTenant._id, payload);
+      notify(adminPasswordRaw ? 'Tenant profile and owner password updated.' : 'Tenant profile updated.');
       setEditTenant(null);
+      setShowEditPassword(false);
       await fetchTenants();
     } catch (err) {
       notify(err.message || 'Failed to update tenant.', 'error');
@@ -154,49 +209,44 @@ export function TenantManagementPage() {
       const data = res?.data;
       if (!data) return;
       setModulesModal(data);
-      const firstRole = data.roles?.[0];
-      setSelectedRoleId(firstRole ? String(firstRole._id) : '');
-      setSelectedPermIds(firstRole ? firstRole.permissionIds : []);
+      setEnabledModules(
+        Array.isArray(data.enabledModules)
+          ? data.enabledModules
+          : ERP_MODULES.map((m) => m.key)
+      );
     } catch (err) {
       notify(err.message || 'Failed to load tenant modules.', 'error');
     }
   };
 
-  const handleSelectRole = (roleId) => {
-    setSelectedRoleId(roleId);
-    const found = modulesModal?.roles?.find((r) => String(r._id) === roleId);
-    setSelectedPermIds(found ? found.permissionIds : []);
-  };
-
-  const togglePerm = (permId) => {
-    setSelectedPermIds((prev) =>
-      prev.includes(permId) ? prev.filter((id) => id !== permId) : [...prev, permId]
+  const toggleModule = (moduleKey) => {
+    setEnabledModules((prev) =>
+      prev.includes(moduleKey)
+        ? prev.filter((k) => k !== moduleKey)
+        : [...prev, moduleKey]
     );
   };
 
   const handleSaveModules = async () => {
-    if (!modulesModal || !selectedRoleId) return;
+    if (!modulesModal) return;
     setSavingModules(true);
     try {
-      const res = await api.sa.updateTenantRolePermissions(
+      const res = await api.sa.updateTenantModules(
         modulesModal.tenant._id,
-        selectedRoleId,
-        selectedPermIds
+        enabledModules
       );
       setModulesModal(res?.data || modulesModal);
-      notify('Role permissions updated successfully.');
+      if (Array.isArray(res?.data?.enabledModules)) {
+        setEnabledModules(res.data.enabledModules);
+      }
+      notify('Module entitlements updated successfully.');
+      setModulesModal(null);
     } catch (err) {
-      notify(err.message || 'Failed to update permissions.', 'error');
+      notify(err.message || 'Failed to update module entitlements.', 'error');
     } finally {
       setSavingModules(false);
     }
   };
-
-  const groupedPermissions = (modulesModal?.permissions || []).reduce((acc, perm) => {
-    if (!acc[perm.module]) acc[perm.module] = [];
-    acc[perm.module].push(perm);
-    return acc;
-  }, {});
 
   return (
     <div className="space-y-6">
@@ -211,7 +261,10 @@ export function TenantManagementPage() {
 
         <button
           type="button"
-          onClick={() => setCreateOpen(true)}
+          onClick={() => {
+            setShowAdminPassword(false);
+            setCreateOpen(true);
+          }}
           className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] w-full sm:w-auto text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs transition-colors cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -301,8 +354,14 @@ export function TenantManagementPage() {
                           {tenant.userCount || 0} Users
                         </span>
                         <span>
-                          Admin: {tenant.ownerName} ({tenant.adminEmail})
+                          Owner: {tenant.ownerName}
                         </span>
+                        <span>
+                          {tenant.adminEmail ? `Login: ${tenant.adminEmail}` : 'No owner login'}
+                        </span>
+                        {tenant.email && tenant.email !== tenant.adminEmail && (
+                          <span>Store: {tenant.email}</span>
+                        )}
                         {tenant.gstin && <span>GSTIN: {tenant.gstin}</span>}
                         {tenant.state && <span>State: {tenant.state}</span>}
                       </div>
@@ -352,24 +411,27 @@ export function TenantManagementPage() {
       {/* Create Tenant Modal */}
       <Modal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => {
+          setCreateOpen(false);
+          setShowAdminPassword(false);
+        }}
         title="Create New Tenant"
         subtitle="Provision a store tenant with default settings, roles, and optional initial Owner user."
         size="lg"
       >
-        <form id="create-tenant-form" onSubmit={handleCreateTenant} className="space-y-4">
+        <form id="create-tenant-form" autoComplete="off" onSubmit={handleCreateTenant} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Business Name *</label>
-              <input required type="text" value={createForm.businessName} onChange={(e) => setCreateForm({ ...createForm, businessName: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <input required type="text" autoComplete="off" value={createForm.businessName} onChange={(e) => setCreateForm({ ...createForm, businessName: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Owner Name *</label>
-              <input required type="text" value={createForm.ownerName} onChange={(e) => setCreateForm({ ...createForm, ownerName: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <input required type="text" autoComplete="off" value={createForm.ownerName} onChange={(e) => setCreateForm({ ...createForm, ownerName: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Store Email *</label>
-              <input required type="email" value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <input required type="email" name="tenant_store_email" autoComplete="off" value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} placeholder="store@example.com" className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
@@ -399,21 +461,45 @@ export function TenantManagementPage() {
           </div>
 
           <div className="pt-3 border-t border-slate-200">
-            <div className="text-[12.5px] font-semibold text-slate-800 mb-2">Initial Store Owner Account (Optional)</div>
+            <div className="text-[12.5px] font-semibold text-slate-800 mb-2">Initial Store Owner Account (Optional — used to sign in at /login)</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Admin Login Email</label>
-                <input type="email" value={createForm.adminEmail} onChange={(e) => setCreateForm({ ...createForm, adminEmail: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+                <input type="email" name="tenant_owner_login_email" autoComplete="off" value={createForm.adminEmail} onChange={(e) => setCreateForm({ ...createForm, adminEmail: e.target.value })} placeholder="owner.login@example.com" className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Admin Password (min 6 chars)</label>
-                <input type="password" value={createForm.adminPassword} onChange={(e) => setCreateForm({ ...createForm, adminPassword: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+                <div className="relative">
+                  <input
+                    type={showAdminPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={createForm.adminPassword}
+                    onChange={(e) => setCreateForm({ ...createForm, adminPassword: e.target.value })}
+                    className="w-full h-9.5 pl-3 pr-10 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminPassword((v) => !v)}
+                    aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                    title={showAdminPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
 
           <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
-            <button type="button" onClick={() => setCreateOpen(false)} className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer">
+            <button
+              type="button"
+              onClick={() => {
+                setCreateOpen(false);
+                setShowAdminPassword(false);
+              }}
+              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
               Cancel
             </button>
             <button type="submit" disabled={savingCreate} className="px-4 py-2 text-[13px] font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg cursor-pointer">
@@ -426,24 +512,27 @@ export function TenantManagementPage() {
       {/* Edit Tenant Profile Modal */}
       <Modal
         open={Boolean(editTenant)}
-        onClose={() => setEditTenant(null)}
+        onClose={() => {
+          setEditTenant(null);
+          setShowEditPassword(false);
+        }}
         title="Edit Tenant Profile"
         subtitle={editTenant?.businessName}
         size="lg"
       >
-        <form onSubmit={handleSaveEdit} className="space-y-4">
+        <form autoComplete="off" onSubmit={handleSaveEdit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Business Name *</label>
-              <input required type="text" value={editForm.businessName || ''} onChange={(e) => setEditForm({ ...editForm, businessName: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <input required type="text" autoComplete="off" value={editForm.businessName || ''} onChange={(e) => setEditForm({ ...editForm, businessName: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Owner Name *</label>
-              <input required type="text" value={editForm.ownerName || ''} onChange={(e) => setEditForm({ ...editForm, ownerName: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <input required type="text" autoComplete="off" value={editForm.ownerName || ''} onChange={(e) => setEditForm({ ...editForm, ownerName: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Store Email *</label>
-              <input required type="email" value={editForm.email || ''} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <input required type="email" name="edit_tenant_store_email" autoComplete="off" value={editForm.email || ''} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
@@ -480,12 +569,63 @@ export function TenantManagementPage() {
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Address</label>
-              <input type="text" value={editForm.address || ''} onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <input type="text" autoComplete="off" value={editForm.address || ''} onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200">
+            <div className="text-[12.5px] font-semibold text-slate-800 mb-2">
+              {editTenant?.adminEmail ? 'Owner Account Credentials' : 'Create Initial Owner Login (Optional)'}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Admin Login Email</label>
+                <input
+                  type="email"
+                  name="edit_tenant_owner_login_email"
+                  autoComplete="off"
+                  value={editForm.adminEmail || ''}
+                  onChange={(e) => setEditForm({ ...editForm, adminEmail: e.target.value })}
+                  placeholder="owner.login@example.com"
+                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">
+                  {editTenant?.adminEmail ? 'New Password (optional, min 6 chars)' : 'Admin Password (min 6 chars)'}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showEditPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={editForm.adminPassword || ''}
+                    onChange={(e) => setEditForm({ ...editForm, adminPassword: e.target.value })}
+                    placeholder={editTenant?.adminEmail ? 'Leave blank to keep existing' : 'Min 6 characters'}
+                    className="w-full h-9.5 pl-3 pr-10 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowEditPassword((v) => !v)}
+                    aria-label={showEditPassword ? 'Hide password' : 'Show password'}
+                    title={showEditPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    {showEditPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
           <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
-            <button type="button" onClick={() => setEditTenant(null)} className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer">
+            <button
+              type="button"
+              onClick={() => {
+                setEditTenant(null);
+                setShowEditPassword(false);
+              }}
+              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
               Cancel
             </button>
             <button type="submit" disabled={savingEdit} className="px-4 py-2 text-[13px] font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg cursor-pointer">
@@ -495,74 +635,70 @@ export function TenantManagementPage() {
         </form>
       </Modal>
 
-      {/* Tenant Modules / Role Permissions Modal */}
+      {/* Tenant Module Entitlements Modal */}
       <Modal
         open={Boolean(modulesModal)}
-        onClose={() => setModulesModal(null)}
-        title="Configure Tenant Modules & Permissions"
-        subtitle={modulesModal?.tenant?.businessName}
-        size="xl"
+        onClose={() => {
+          if (!savingModules) setModulesModal(null);
+        }}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <Shield className="w-5 h-5 text-slate-700 shrink-0" />
+            <span>Module Entitlements: {modulesModal?.tenant?.businessName}</span>
+          </span>
+        }
+        subtitle="Control top-level ERP module access for this tenant organization."
+        size="md"
         footer={
           <>
-            <button type="button" onClick={() => setModulesModal(null)} className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer">
-              Close
+            <button
+              type="button"
+              onClick={() => setModulesModal(null)}
+              disabled={savingModules}
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+            >
+              Cancel
             </button>
-            <button type="button" onClick={handleSaveModules} disabled={savingModules || !selectedRoleId} className="px-4 py-2 text-[13px] font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg cursor-pointer">
-              {savingModules ? 'Saving...' : 'Save Role Permissions'}
+            <button
+              type="button"
+              onClick={handleSaveModules}
+              disabled={savingModules}
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 rounded-lg shadow-xs cursor-pointer"
+            >
+              {savingModules ? 'Saving...' : 'Save Entitlements'}
             </button>
           </>
         }
       >
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-            {(modulesModal?.roles || []).map((role) => (
-              <button
-                key={role._id}
-                type="button"
-                onClick={() => handleSelectRole(String(role._id))}
-                className={`px-3 py-1.5 rounded-lg text-[12.5px] font-medium cursor-pointer transition-colors ${
-                  String(role._id) === selectedRoleId
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+        <div className="space-y-3">
+          {ERP_MODULES.map((mod) => {
+            const checked = enabledModules.includes(mod.key);
+            return (
+              <label
+                key={mod.key}
+                className={`flex items-start gap-3.5 rounded-xl border px-4 py-3.5 cursor-pointer transition-colors ${
+                  checked
+                    ? 'border-slate-300 bg-slate-50/90'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
                 }`}
               >
-                {role.name}
-              </button>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {Object.entries(groupedPermissions).map(([moduleName, perms]) => (
-              <div key={moduleName} className="border border-slate-200 rounded-lg p-3">
-                <div className="text-[12.5px] font-semibold text-slate-900 capitalize mb-2">
-                  {moduleName.replace(/_/g, ' ')}
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleModule(mod.key)}
+                  className="w-4.5 h-4.5 mt-0.5 rounded accent-[#0F172A] cursor-pointer shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="text-[14.5px] font-semibold text-slate-900 leading-snug">
+                    {mod.name}
+                  </div>
+                  <div className="text-[13px] text-slate-500 mt-0.5 leading-snug">
+                    {mod.description}
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {perms.map((perm) => {
-                    const checked = selectedPermIds.includes(String(perm._id));
-                    return (
-                      <label
-                        key={perm._id}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] border cursor-pointer ${
-                          checked
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => togglePerm(String(perm._id))}
-                          className="sr-only"
-                        />
-                        <span>{perm.action}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+              </label>
+            );
+          })}
         </div>
       </Modal>
     </div>

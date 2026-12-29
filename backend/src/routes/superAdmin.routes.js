@@ -8,7 +8,8 @@ const {
   createTenantValidator,
   updateTenantValidator,
   updateTenantStatusValidator,
-  updateTenantRolePermissionsValidator
+  updateTenantRolePermissionsValidator,
+  updateTenantModulesValidator
 } = require('../validators/superAdmin.validator');
 
 const router = express.Router();
@@ -21,6 +22,7 @@ router.post('/tenants', createTenantValidator, validateRequest, superAdminContro
 router.put('/tenants/:id', updateTenantValidator, validateRequest, superAdminController.updateTenant);
 router.patch('/tenants/:id/status', updateTenantStatusValidator, validateRequest, superAdminController.updateTenantStatus);
 router.get('/tenants/:id/modules', tenantIdParamValidator, validateRequest, superAdminController.getTenantModules);
+router.put('/tenants/:id/modules', updateTenantModulesValidator, validateRequest, superAdminController.updateTenantModules);
 router.put(
   '/tenants/:id/roles/:roleId/permissions',
   updateTenantRolePermissionsValidator,

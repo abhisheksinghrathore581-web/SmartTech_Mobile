@@ -52,8 +52,9 @@ export const apiClient = axios.create({
 
 apiClient.interceptors.request.use(
   (config) => {
+    const requestUrl = String(config.url || '');
     const token = getAuthToken();
-    if (token) {
+    if (token && !requestUrl.includes('/auth/login')) {
       config.headers = config.headers || {};
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -69,7 +70,7 @@ apiClient.interceptors.response.use(
     const payload = error.response?.data;
     const requestUrl = error.config?.url || '';
 
-    if (status === 401 && !requestUrl.includes('/auth/login') && !requestUrl.includes('/auth/sa/login')) {
+    if (status === 401 && !requestUrl.includes('/auth/login')) {
       clearAuthToken();
     }
 
@@ -131,7 +132,6 @@ async function authenticateAt(endpoint, credentials) {
 
 export const authApi = {
   login: (credentials) => authenticateAt('/auth/login', credentials),
-  superAdminLogin: (credentials) => authenticateAt('/auth/sa/login', credentials),
   getMe: () => apiClient.get('/auth/me'),
   updateProfile: (payload) => apiClient.put('/auth/profile', payload),
   logout: () => {
@@ -242,6 +242,8 @@ export const superAdminApi = {
   updateTenant: (id, payload) => apiClient.put(`/sa/tenants/${id}`, payload),
   updateTenantStatus: (id, status) => apiClient.patch(`/sa/tenants/${id}/status`, { status }),
   getTenantModules: (id) => apiClient.get(`/sa/tenants/${id}/modules`),
+  updateTenantModules: (tenantId, enabledModules) =>
+    apiClient.put(`/sa/tenants/${tenantId}/modules`, { enabledModules }),
   updateTenantRolePermissions: (tenantId, roleId, permissionIds) =>
     apiClient.put(`/sa/tenants/${tenantId}/roles/${roleId}/permissions`, { permissionIds })
 };

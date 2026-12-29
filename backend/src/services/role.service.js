@@ -104,11 +104,25 @@ async function deleteRole(tenantId, roleId) {
 
 async function assignPermissionsToRole(tenantId, roleId, permissionIds) {
   const role = await findTenantRecord(Role, roleId, tenantId, { label: 'Role' });
+  if (role.name === 'Owner') {
+    throw new ApiError(403, 'Store Owner module entitlements are managed by the Platform Super Admin.');
+  }
+
   const uniqueIds = [...new Set(permissionIds.map((id) => String(assertValidObjectId(id, 'Permission ID'))))];
 
   const foundPermissions = await Permission.find({ _id: { $in: uniqueIds } }).select('_id').lean();
   if (foundPermissions.length !== uniqueIds.length) {
     throw new ApiError(400, 'One or more permission IDs are invalid.');
+  }
+
+  const ownerRole = await Role.findOne({ tenantId, name: 'Owner' }).select('_id').lean();
+  if (ownerRole) {
+    const ownerPerms = await RolePermission.find({ roleId: ownerRole._id }).select('permissionId').lean();
+    const allowedSet = new Set(ownerPerms.map((rp) => String(rp.permissionId)));
+    const hasDisabledModulePerm = uniqueIds.some((id) => !allowedSet.has(id));
+    if (hasDisabledModulePerm) {
+      throw new ApiError(403, 'Cannot assign permissions for modules disabled for this tenant.');
+    }
   }
 
   await RolePermission.deleteMany({ roleId: role._id });

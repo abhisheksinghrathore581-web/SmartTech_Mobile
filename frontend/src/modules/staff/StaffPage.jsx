@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, RefreshCw } from 'lucide-react';
+import { Plus, Pencil, Trash2, RefreshCw, Eye, EyeOff } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
 import { formatDate, formatDateTime, formatINR, todayISO } from '../../utils/format';
@@ -63,6 +63,7 @@ export function StaffPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({});
+  const [showPassword, setShowPassword] = useState(false);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [updatingRoleId, setUpdatingRoleId] = useState(null);
@@ -164,6 +165,7 @@ export function StaffPage() {
 
   const openNew = () => {
     setEditing(null);
+    setShowPassword(false);
     setFormError('');
     setForm({
       name: '',
@@ -181,6 +183,7 @@ export function StaffPage() {
 
   const openEdit = (row) => {
     setEditing(row);
+    setShowPassword(false);
     setFormError('');
     setForm({
       ...row,
@@ -277,6 +280,7 @@ export function StaffPage() {
       }
 
       setModalOpen(false);
+      setShowPassword(false);
       await loadStaffModule();
     } catch (err) {
       if (newlyCreatedUserId) {
@@ -312,12 +316,16 @@ export function StaffPage() {
   };
 
   const isModuleEnabledForRole = (role, modGroup) => {
-    if (role.name === 'Owner') return true;
     const perms = role.permissions || [];
     return perms.some(
       (p) => modGroup.modules.includes(p.module) && p.action === 'read'
     );
   };
+
+  const visibleModuleGroups = useMemo(
+    () => MODULE_GROUPS.filter((g) => can(g.key, 'view')),
+    [can]
+  );
 
   const toggleModuleAccess = async (role, modGroup) => {
     if (role.name === 'Owner') return;
@@ -524,7 +532,7 @@ export function StaffPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {MODULE_GROUPS.map((modGroup) => (
+                {visibleModuleGroups.map((modGroup) => (
                   <tr key={modGroup.key} className="hover:bg-slate-50/70 transition-colors">
                     <td className="px-5 py-3 font-medium text-slate-800 sticky left-0 z-10 bg-white border-r border-slate-100 whitespace-nowrap">
                       {modGroup.label}
@@ -598,7 +606,10 @@ export function StaffPage() {
       <Modal
         open={modalOpen}
         onClose={() => {
-          if (!saving) setModalOpen(false);
+          if (!saving) {
+            setModalOpen(false);
+            setShowPassword(false);
+          }
         }}
         title={editing ? 'Edit Staff Account' : 'Add Staff Account'}
         size="sm"
@@ -606,7 +617,10 @@ export function StaffPage() {
           <>
             <button
               type="button"
-              onClick={() => setModalOpen(false)}
+              onClick={() => {
+                setModalOpen(false);
+                setShowPassword(false);
+              }}
               disabled={saving}
               className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
             >
@@ -725,13 +739,25 @@ export function StaffPage() {
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">
                   {editing?.userId ? 'New Password (optional)' : 'Password (min 6 chars)'}
                 </label>
-                <input
-                  type="password"
-                  value={form.password || ''}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
-                  placeholder={editing?.userId ? 'Leave blank to keep' : '••••••'}
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={form.password || ''}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    className="w-full h-9 pl-3 pr-10 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+                    placeholder={editing?.userId ? 'Leave blank to keep' : '••••••'}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

@@ -139,82 +139,106 @@ export function DashboardPage() {
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4 mb-4">
-        <StatCard
-          label="Net Sales (FY 26-27)"
-          value={formatINR(metrics.netSales)}
-          subtext={`${metrics.confirmedSalesCount} confirmed · ${metrics.draftSalesCount} draft`}
-          icon={TrendingUp}
-          tone="primary"
-          loading={isInitialLoading}
-          onClick={() => navigate('sales')}
-        />
-        <StatCard
-          label="Inventory Valuation"
-          value={formatINR(metrics.stockValue)}
-          subtext={`${metrics.imeisInStock} IMEIs · ${metrics.totalStockUnits} total units`}
-          icon={Boxes}
-          tone="info"
-          loading={isInitialLoading}
-          onClick={() => navigate('inventory')}
-        />
-        <StatCard
-          label="Customer Receivables"
-          value={formatINR(metrics.totalReceivables)}
-          subtext={`Supplier payables: ${formatINR(metrics.totalPayables)}`}
-          icon={Wallet}
-          tone="warning"
-          loading={isInitialLoading}
-          onClick={() => navigate('accounts')}
-        />
-        <StatCard
-          label="Estimated Net Profit"
-          value={formatINR(metrics.netProfit)}
-          subtext={`Gross: ${formatINR(metrics.grossProfit)} · Exp: ${formatINR(metrics.totalExpenses)}`}
-          icon={CircleDollarSign}
-          tone={metrics.netProfit >= 0 ? 'success' : 'danger'}
-          loading={isInitialLoading}
-          onClick={() => navigate('reports')}
-        />
+        {can('sales', 'view') && (
+          <StatCard
+            label="Net Sales (FY 26-27)"
+            value={formatINR(metrics.netSales)}
+            subtext={`${metrics.confirmedSalesCount} confirmed · ${metrics.draftSalesCount} draft`}
+            icon={TrendingUp}
+            tone="primary"
+            loading={isInitialLoading}
+            onClick={() => navigate('sales')}
+          />
+        )}
+        {(can('inventory', 'view') || can('master_data', 'view')) && (
+          <StatCard
+            label="Inventory Valuation"
+            value={formatINR(metrics.stockValue)}
+            subtext={`${metrics.imeisInStock} IMEIs · ${metrics.totalStockUnits} total units`}
+            icon={Boxes}
+            tone="info"
+            loading={isInitialLoading}
+            onClick={can('inventory', 'view') ? () => navigate('inventory') : () => navigate('master_data')}
+          />
+        )}
+        {can('accounts', 'view') && (
+          <StatCard
+            label="Customer Receivables"
+            value={formatINR(metrics.totalReceivables)}
+            subtext={`Supplier payables: ${formatINR(metrics.totalPayables)}`}
+            icon={Wallet}
+            tone="warning"
+            loading={isInitialLoading}
+            onClick={() => navigate('accounts')}
+          />
+        )}
+        {(can('reports', 'view') || can('sales', 'view') || can('accounts', 'view')) && (
+          <StatCard
+            label="Estimated Net Profit"
+            value={formatINR(metrics.netProfit)}
+            subtext={`Gross: ${formatINR(metrics.grossProfit)} · Exp: ${formatINR(metrics.totalExpenses)}`}
+            icon={CircleDollarSign}
+            tone={metrics.netProfit >= 0 ? 'success' : 'danger'}
+            loading={isInitialLoading}
+            onClick={can('reports', 'view') ? () => navigate('reports') : undefined}
+          />
+        )}
       </div>
 
       {/* Secondary Operational Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4 mb-6">
-        <StatCard
-          label="Today's Billing"
-          value={formatINR(metrics.todaySales)}
-          subtext={`${metrics.todayInvoices} invoice(s) today`}
-          icon={ReceiptIndianRupee}
-          tone="primary"
-          loading={isInitialLoading}
-          onClick={() => navigate('sales')}
-        />
-        <StatCard
-          label="Net Purchases"
-          value={formatINR(metrics.netPurchases)}
-          subtext={`Input GST credit: ${formatINR(metrics.inputGst)}`}
-          icon={ShoppingBag}
-          tone="neutral"
-          loading={isInitialLoading}
-          onClick={() => navigate('purchases')}
-        />
-        <StatCard
-          label="Net GST Payable"
-          value={formatINR(metrics.netGstPayable)}
-          subtext={`Output: ${formatINR(metrics.outputGst)} · Input: ${formatINR(metrics.inputGst)}`}
-          icon={FileSpreadsheet}
-          tone="warning"
-          loading={isInitialLoading}
-          onClick={() => navigate('reports', 'gst')}
-        />
-        <StatCard
-          label="Service & Low Stock"
-          value={`${metrics.activeWarranties} Jobs · ${metrics.lowStockProducts.length} Low`}
-          subtext="Active repairs & reorder alerts"
-          icon={ShieldCheck}
-          tone={metrics.lowStockProducts.length > 0 ? 'danger' : 'success'}
-          loading={isInitialLoading}
-          onClick={() => navigate(metrics.activeWarranties > 0 ? 'warranty' : 'inventory')}
-        />
+        {can('sales', 'view') && (
+          <StatCard
+            label="Today's Billing"
+            value={formatINR(metrics.todaySales)}
+            subtext={`${metrics.todayInvoices} invoice(s) today`}
+            icon={ReceiptIndianRupee}
+            tone="primary"
+            loading={isInitialLoading}
+            onClick={() => navigate('sales')}
+          />
+        )}
+        {can('purchases', 'view') && (
+          <StatCard
+            label="Net Purchases"
+            value={formatINR(metrics.netPurchases)}
+            subtext={`Input GST credit: ${formatINR(metrics.inputGst)}`}
+            icon={ShoppingBag}
+            tone="neutral"
+            loading={isInitialLoading}
+            onClick={() => navigate('purchases')}
+          />
+        )}
+        {(can('reports', 'view') || can('sales', 'view') || can('purchases', 'view')) && (
+          <StatCard
+            label="Net GST Payable"
+            value={formatINR(metrics.netGstPayable)}
+            subtext={`Output: ${formatINR(metrics.outputGst)} · Input: ${formatINR(metrics.inputGst)}`}
+            icon={FileSpreadsheet}
+            tone="warning"
+            loading={isInitialLoading}
+            onClick={can('reports', 'view') ? () => navigate('reports', 'gst') : undefined}
+          />
+        )}
+        {(can('warranty', 'view') || can('inventory', 'view')) && (
+          <StatCard
+            label="Service & Low Stock"
+            value={`${metrics.activeWarranties} Jobs · ${metrics.lowStockProducts.length} Low`}
+            subtext="Active repairs & reorder alerts"
+            icon={ShieldCheck}
+            tone={metrics.lowStockProducts.length > 0 ? 'danger' : 'success'}
+            loading={isInitialLoading}
+            onClick={() => {
+              if (metrics.activeWarranties > 0 && can('warranty', 'view')) {
+                navigate('warranty');
+              } else if (can('inventory', 'view')) {
+                navigate('inventory');
+              } else if (can('warranty', 'view')) {
+                navigate('warranty');
+              }
+            }}
+          />
+        )}
       </div>
 
       {/* Chart + Revenue Breakdown */}
@@ -338,7 +362,8 @@ export function DashboardPage() {
       {/* Bottom Tables Row */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Recent Invoices */}
-        <div className="lg:col-span-8 bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
+        {can('sales', 'view') && (
+        <div className={`${can('inventory', 'view') || can('master_data', 'view') || can('warranty', 'view') ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden`}>
           <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-200">
             <h2 className="text-[16px] font-semibold text-slate-900">Recent Invoices</h2>
             <button
@@ -437,22 +462,27 @@ export function DashboardPage() {
             </>
           )}
         </div>
+        )}
 
         {/* Side Alerts: Low Stock + Active Service Jobs */}
-        <div className="lg:col-span-4 space-y-5">
+        {(can('inventory', 'view') || can('master_data', 'view') || can('warranty', 'view')) && (
+        <div className={`${can('sales', 'view') ? 'lg:col-span-4' : 'lg:col-span-12'} space-y-5`}>
+          {(can('inventory', 'view') || can('master_data', 'view')) && (
           <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
             <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
               <div className="flex items-center gap-2">
                 <Boxes className="w-4 h-4 text-slate-500" />
                 <h2 className="text-[15px] font-semibold text-slate-900">Low Stock Alerts</h2>
               </div>
-              <button
-                type="button"
-                onClick={() => navigate('inventory')}
-                className="text-[12.5px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
-              >
-                Inventory
-              </button>
+              {can('inventory', 'view') && (
+                <button
+                  type="button"
+                  onClick={() => navigate('inventory')}
+                  className="text-[12.5px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                >
+                  Inventory
+                </button>
+              )}
             </div>
             <div className="divide-y divide-slate-100">
               {metrics.lowStockProducts.length === 0 ? (
@@ -480,7 +510,9 @@ export function DashboardPage() {
               )}
             </div>
           </div>
+          )}
 
+          {can('warranty', 'view') && (
           <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
             <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
               <div className="flex items-center gap-2">
@@ -513,43 +545,55 @@ export function DashboardPage() {
               )}
             </div>
           </div>
+          )}
         </div>
+        )}
       </div>
 
       {/* Quick Module Launch Bar */}
+      {(can('sales', 'create') || can('inventory', 'view') || can('accounts', 'create') || can('reports', 'view')) && (
       <div className="mt-6 pt-5 border-t border-slate-200 flex flex-wrap items-center gap-2.5 text-[13px] text-slate-600">
         <span className="font-semibold text-slate-400 mr-1">Shortcuts:</span>
-        <button
-          type="button"
-          onClick={() => navigate('sales', 'new_pos')}
-          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
-        >
-          <ReceiptIndianRupee className="w-3.5 h-3.5" />
-          Open POS Billing
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate('inventory', 'imei')}
-          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
-        >
-          <Boxes className="w-3.5 h-3.5" />
-          Lookup IMEI Serial
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate('accounts')}
-          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
-        >
-          Record Customer Receipt
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate('reports', 'gst')}
-          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
-        >
-          View GST Summary
-        </button>
+        {can('sales', 'create') && (
+          <button
+            type="button"
+            onClick={() => navigate('sales', 'new_pos')}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
+          >
+            <ReceiptIndianRupee className="w-3.5 h-3.5" />
+            Open POS Billing
+          </button>
+        )}
+        {can('inventory', 'view') && (
+          <button
+            type="button"
+            onClick={() => navigate('inventory', 'imei')}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
+          >
+            <Boxes className="w-3.5 h-3.5" />
+            Lookup IMEI Serial
+          </button>
+        )}
+        {can('accounts', 'create') && (
+          <button
+            type="button"
+            onClick={() => navigate('accounts')}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
+          >
+            Record Customer Receipt
+          </button>
+        )}
+        {can('reports', 'view') && (
+          <button
+            type="button"
+            onClick={() => navigate('reports', 'gst')}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
+          >
+            View GST Summary
+          </button>
+        )}
       </div>
+      )}
     </div>
   );
 }

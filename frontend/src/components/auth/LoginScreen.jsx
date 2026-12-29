@@ -44,7 +44,7 @@ export function LoginScreen() {
     backendHealth,
     checkBackendHealth,
     handleSubmit,
-  } = useLoginForm({ superAdmin: false });
+  } = useLoginForm();
 
   const statusBadge = (
     <button
@@ -169,9 +169,9 @@ export function LoginScreen() {
         {/* Centered Form */}
         <div className="w-full max-w-[400px] mx-auto my-auto py-4 erp-page-enter">
           <div className="mb-6">
-            <h2 className="text-[24px] sm:text-[26px] font-bold tracking-tight text-slate-900">Sign in to your store</h2>
+            <h2 className="text-[24px] sm:text-[26px] font-bold tracking-tight text-slate-900">Sign in to SmartTech ERP</h2>
             <p className="text-[13.5px] text-slate-500 mt-1.5 leading-relaxed">
-              Enter your SmartTech ERP credentials to access live inventory and billing.
+              Enter your credentials to access your store workspace or platform console.
             </p>
           </div>
 

@@ -3,7 +3,6 @@ import { ERPProvider, useERP } from './context/ERPContext';
 import { AppShell } from './components/layout/AppShell';
 import { SuperAdminShell } from './components/layout/SuperAdminShell';
 import { LoginScreen } from './components/auth/LoginScreen';
-import { SuperAdminLoginScreen } from './components/auth/SuperAdminLoginScreen';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { DashboardPage } from './modules/dashboard/DashboardPage';
@@ -53,39 +52,49 @@ function ProtectedShell() {
 }
 
 function SuperAdminProtectedShell() {
-  const { currentUser } = useERP();
+  const { currentUser, defaultTenantPath } = useERP();
   const location = useLocation();
 
   if (!currentUser) {
-    return <Navigate to="/sa/login" state={{ from: location }} replace />;
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
   if (!currentUser.isPlatformSuperAdmin) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={defaultTenantPath || '/dashboard'} replace />;
   }
 
   return <SuperAdminShell />;
 }
 
-function PublicLoginRoute({ isSuperAdmin = false }) {
-  const { currentUser } = useERP();
+function PublicLoginRoute() {
+  const { currentUser, defaultTenantPath } = useERP();
   const location = useLocation();
 
   if (currentUser) {
     const redirectFrom = location.state?.from?.pathname;
-    const isAuthRoute = redirectFrom === '/login' || redirectFrom === '/sa/login';
-    const defaultHome = currentUser.isPlatformSuperAdmin ? '/sa/dashboard' : '/dashboard';
-    const target = redirectFrom && !isAuthRoute ? redirectFrom : defaultHome;
+    const isCompatibleRedirect =
+      redirectFrom &&
+      redirectFrom !== '/login' &&
+      (currentUser.isPlatformSuperAdmin
+        ? redirectFrom.startsWith('/sa')
+        : !redirectFrom.startsWith('/sa'));
+    const defaultHome = currentUser.isPlatformSuperAdmin ? '/sa/dashboard' : (defaultTenantPath || '/dashboard');
+    const target = isCompatibleRedirect ? redirectFrom : defaultHome;
     return <Navigate to={target} replace />;
   }
 
-  return isSuperAdmin ? <SuperAdminLoginScreen /> : <LoginScreen />;
+  return <LoginScreen />;
 }
 
 function FallbackRedirect() {
-  const { currentUser } = useERP();
+  const { currentUser, defaultTenantPath } = useERP();
   if (!currentUser) return <Navigate to="/login" replace />;
-  return <Navigate to={currentUser.isPlatformSuperAdmin ? '/sa/dashboard' : '/dashboard'} replace />;
+  return <Navigate to={currentUser.isPlatformSuperAdmin ? '/sa/dashboard' : (defaultTenantPath || '/dashboard')} replace />;
+}
+
+function TenantIndexRedirect() {
+  const { defaultTenantPath } = useERP();
+  return <Navigate to={defaultTenantPath || '/profile'} replace />;
 }
 
 function ERPWorkspace() {
@@ -95,7 +104,6 @@ function ERPWorkspace() {
     <>
       <Routes>
         <Route path="/login" element={<PublicLoginRoute />} />
-        <Route path="/sa/login" element={<PublicLoginRoute isSuperAdmin />} />
 
         {/* Platform Super Admin Portal */}
         <Route path="/sa" element={<SuperAdminProtectedShell />}>
@@ -107,7 +115,7 @@ function ERPWorkspace() {
 
         {/* Store Tenant Workspace */}
         <Route element={<ProtectedShell />}>
-          <Route index element={<Navigate to="/dashboard" replace />} />
+          <Route index element={<TenantIndexRedirect />} />
           <Route path="/dashboard" element={<ModuleRoute moduleKey="dashboard" element={<DashboardPage />} />} />
           <Route path="/master-data" element={<ModuleRoute moduleKey="master_data" element={<MasterDataPage />} />} />
           <Route path="/purchases" element={<ModuleRoute moduleKey="purchases" element={<PurchasesPage />} />} />
