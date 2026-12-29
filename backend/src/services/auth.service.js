@@ -9,9 +9,9 @@ const { recordAuditLog } = require('./auditLog.service');
 
 /**
  * Authenticate a user by email and password and issue a JWT token.
- * Optionally enforces a required role (e.g., Super Admin portal).
+ * Optionally restricts portal access by requiredRole or forbiddenRole.
  */
-async function login({ email, password, requiredRole = null }) {
+async function login({ email, password, requiredRole = null, forbiddenRole = null }) {
   const normalizedEmail = String(email).trim().toLowerCase();
 
   const user = await User.findOne({ email: normalizedEmail }).select('+password');
@@ -56,6 +56,10 @@ async function login({ email, password, requiredRole = null }) {
 
   if (requiredRole && role.name !== requiredRole) {
     throw new ApiError(403, `Access denied. ${requiredRole} privileges are required for this portal.`);
+  }
+
+  if (forbiddenRole && role.name === forbiddenRole) {
+    throw new ApiError(401, 'Invalid credentials.');
   }
 
   user.lastLogin = new Date();

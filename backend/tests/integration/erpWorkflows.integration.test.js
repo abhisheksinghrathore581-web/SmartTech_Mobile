@@ -133,6 +133,16 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(nonSuperPortalRes.status).toBe(403);
 
     if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD) {
+      // Super Admin must be rejected on standard store login (/api/auth/login)
+      const superNormalLoginRes = await request(app)
+        .post('/api/auth/login')
+        .send({
+          email: process.env.SEED_SUPER_ADMIN_EMAIL,
+          password: process.env.SEED_SUPER_ADMIN_PASSWORD
+        });
+      expect(superNormalLoginRes.status).toBe(401);
+      expect(superNormalLoginRes.body.message).toBe('Invalid credentials.');
+
       const superLoginRes = await request(app)
         .post('/api/auth/sa/login')
         .send({

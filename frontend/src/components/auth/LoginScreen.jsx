@@ -1,4 +1,3 @@
-import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   Mail,
@@ -244,9 +243,7 @@ export function LoginScreen() {
         {/* Bottom Panel Footer */}
         <div className="text-[12px] text-slate-400 flex items-center justify-between">
           <span>SmartTech Mobile ERP</span>
-          <Link to="/sa/login" className="text-slate-500 hover:text-[#1D4ED8] font-medium transition-colors">
-            Super Admin Portal →
-          </Link>
+          <span>Authorized store staff only</span>
         </div>
       </div>
     </div>
