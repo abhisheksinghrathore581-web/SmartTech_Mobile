@@ -34,12 +34,20 @@ export function ProfilePage() {
       notify('Email address is required.', 'error');
       return;
     }
+    if (!isPlatformSuperAdmin && (phone.trim() || currentUser?.phone) && !/^\d{10}$/.test(phone.trim())) {
+      notify('Phone number must be exactly 10 digits.', 'error');
+      return;
+    }
     setSavingProfile(true);
     try {
       await updateProfile(
         isPlatformSuperAdmin
           ? { email: email.trim() }
-          : { name: name.trim(), phone: phone.trim(), email: email.trim() }
+          : {
+              name: name.trim(),
+              phone: phone.trim() || undefined,
+              email: email.trim(),
+            }
       );
     } finally {
       setSavingProfile(false);
@@ -145,16 +153,18 @@ export function ProfilePage() {
 
                 <div>
                   <label htmlFor="profile-phone" className="block text-[12.5px] font-medium text-slate-700 mb-1">
-                    Phone Number
+                    Phone Number (10-digit)
                   </label>
                   <div className="relative">
                     <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       id="profile-phone"
                       type="text"
+                      inputMode="numeric"
+                      maxLength={10}
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      className="w-full h-10 pl-9.5 pr-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+                      onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                      className="w-full h-10 pl-9.5 pr-3 text-[13.5px] font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
                       placeholder="e.g. 9829045120"
                     />
                   </div>

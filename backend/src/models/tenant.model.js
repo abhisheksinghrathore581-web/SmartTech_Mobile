@@ -25,7 +25,7 @@ const tenantSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Phone number is required'],
       trim: true,
-      maxlength: [20, 'Phone number cannot exceed 20 characters']
+      match: [/^\d{10}$/, 'Phone number must be exactly 10 digits']
     },
     gstin: {
       type: String,

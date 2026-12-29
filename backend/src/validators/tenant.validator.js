@@ -4,7 +4,7 @@ const updateTenantValidator = [
   body('businessName').optional().trim().notEmpty().withMessage('Business name cannot be empty.'),
   body('ownerName').optional().trim().notEmpty().withMessage('Owner name cannot be empty.'),
   body('email').optional().trim().isEmail().withMessage('Valid email address is required.').normalizeEmail(),
-  body('phone').optional().trim().isLength({ min: 7, max: 20 }).withMessage('Valid phone number is required.'),
+  body('phone').optional().trim().matches(/^\d{10}$/).withMessage('Phone number must be exactly 10 digits.'),
   body('gstin').optional().trim().isString(),
   body('address').optional().trim().isString(),
   body('state').optional().trim().isString(),

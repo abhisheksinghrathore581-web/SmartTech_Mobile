@@ -1593,10 +1593,12 @@ export function SalesPage() {
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
             <input
               type="text"
+              inputMode="numeric"
               required
               maxLength={10}
               value={quickCust.phone}
-              onChange={(e) => setQuickCust({ ...quickCust, phone: e.target.value.replace(/\D/g, '') })}
+              onChange={(e) => setQuickCust({ ...quickCust, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })}
+              placeholder="10-digit phone number"
               className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
             />
           </div>

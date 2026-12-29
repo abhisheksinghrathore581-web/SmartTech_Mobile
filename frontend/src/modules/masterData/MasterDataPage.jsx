@@ -144,6 +144,22 @@ export function MasterDataPage() {
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const [quickBrandOpen, setQuickBrandOpen] = useState(false);
+  const [quickBrand, setQuickBrand] = useState({ name: '', origin: 'India', supportContact: '' });
+  const [quickBrandError, setQuickBrandError] = useState('');
+  const [quickBrandSaving, setQuickBrandSaving] = useState(false);
+
+  const [quickCatOpen, setQuickCatOpen] = useState(false);
+  const [quickCat, setQuickCat] = useState({
+    name: '',
+    type: 'smartphone',
+    defaultHsn: '8517',
+    defaultGst: 18,
+    trackImei: true,
+  });
+  const [quickCatError, setQuickCatError] = useState('');
+  const [quickCatSaving, setQuickCatSaving] = useState(false);
+
   const defaultState = useMemo(() => {
     const storeStateName = erpState?.tenant?.state || 'Gujarat';
     return INDIAN_STATES.find((s) => s.name === storeStateName) || { code: '24', name: 'Gujarat' };
@@ -253,6 +269,100 @@ export function MasterDataPage() {
     setModalOpen(true);
   };
 
+  const openQuickBrand = () => {
+    setQuickBrandError('');
+    setQuickBrand({ name: '', origin: 'India', supportContact: '' });
+    setQuickBrandOpen(true);
+  };
+
+  const openQuickCategory = () => {
+    setQuickCatError('');
+    setQuickCat({
+      name: '',
+      type: 'smartphone',
+      defaultHsn: '8517',
+      defaultGst: 18,
+      trackImei: true,
+    });
+    setQuickCatOpen(true);
+  };
+
+  const handleQuickBrandSubmit = async (e) => {
+    e.preventDefault();
+    setQuickBrandError('');
+    const name = String(quickBrand.name || '').trim();
+    if (!name) {
+      setQuickBrandError('Brand name is required.');
+      return;
+    }
+    setQuickBrandSaving(true);
+    try {
+      const res = await api.brands.create({
+        name,
+        origin: String(quickBrand.origin || '').trim(),
+        supportContact: String(quickBrand.supportContact || '').trim(),
+        isActive: true,
+      });
+      const created = res?.data;
+      if (created?._id) {
+        const norm = normalizeBrand(created);
+        setBrands((prev) =>
+          [...prev, norm].sort((a, b) => a.name.localeCompare(b.name))
+        );
+        setForm((prev) => ({ ...prev, brandId: norm.id }));
+        notify(`Brand "${norm.name}" added.`, 'success');
+      }
+      setQuickBrandOpen(false);
+    } catch (err) {
+      setQuickBrandError(extractApiError(err, 'Failed to create brand.'));
+    } finally {
+      setQuickBrandSaving(false);
+    }
+  };
+
+  const handleQuickCategorySubmit = async (e) => {
+    e.preventDefault();
+    setQuickCatError('');
+    const name = String(quickCat.name || '').trim();
+    if (!name) {
+      setQuickCatError('Category name is required.');
+      return;
+    }
+    setQuickCatSaving(true);
+    try {
+      const res = await api.categories.create({
+        name,
+        type: quickCat.type || 'smartphone',
+        defaultHsn: String(quickCat.defaultHsn || '').trim(),
+        defaultGst:
+          quickCat.defaultGst !== '' && quickCat.defaultGst !== undefined && quickCat.defaultGst !== null
+            ? Number(quickCat.defaultGst)
+            : 18,
+        trackImei: Boolean(quickCat.trackImei),
+      });
+      const created = res?.data;
+      if (created?._id) {
+        const norm = normalizeCategory(created);
+        setCategories((prev) =>
+          [...prev, norm].sort((a, b) => a.name.localeCompare(b.name))
+        );
+        setForm((prev) => ({
+          ...prev,
+          categoryId: norm.id,
+          hsn: norm.defaultHsn || prev.hsn,
+          gstRate: norm.defaultGst ?? prev.gstRate,
+          trackImei: Boolean(norm.trackImei),
+        }));
+        notify(`Category "${norm.name}" added.`, 'success');
+      }
+      setQuickCatOpen(false);
+    } catch (err) {
+      setQuickCatError(extractApiError(err, 'Failed to create category.'));
+    } finally {
+      setQuickCatSaving(false);
+    }
+  };
+
   const openEdit = (row) => {
     setEditing(row);
     setFormError('');
@@ -359,7 +469,7 @@ export function MasterDataPage() {
       entityLabel = 'Category';
     } else if (tab === 'customers' || tab === 'suppliers') {
       if (!isValidPhone(form.phone)) {
-        setFormError('Enter a valid 10-digit Indian phone number.');
+        setFormError('Enter a valid 10-digit phone number.');
         return;
       }
       if (!isValidGSTIN(form.gstin)) {
@@ -763,7 +873,7 @@ export function MasterDataPage() {
       <Modal
         open={modalOpen}
         onClose={() => {
-          if (!saving) setModalOpen(false);
+          if (!saving && !quickBrandOpen && !quickCatOpen) setModalOpen(false);
         }}
         title={`${editing ? 'Edit' : 'Add'} ${tab === 'products' ? 'Product' : tab.slice(0, -1).replace(/^./, (c) => c.toUpperCase())}`}
         size="md"
@@ -773,7 +883,7 @@ export function MasterDataPage() {
               type="button"
               onClick={() => setModalOpen(false)}
               disabled={saving}
-              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60 transition-colors"
             >
               Cancel
             </button>
@@ -781,7 +891,7 @@ export function MasterDataPage() {
               type="submit"
               form="master-form"
               disabled={saving}
-              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer disabled:opacity-60"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
             >
               {saving ? 'Saving...' : 'Save Changes'}
             </button>
@@ -828,7 +938,18 @@ export function MasterDataPage() {
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-medium text-slate-700 mb-1">Brand *</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[12px] font-medium text-slate-700">Brand *</label>
+                  {canCreate && (
+                    <button
+                      type="button"
+                      onClick={openQuickBrand}
+                      className="text-[12px] font-semibold text-[#2563EB] hover:underline cursor-pointer shrink-0"
+                    >
+                      + Add Brand
+                    </button>
+                  )}
+                </div>
                 <Select
                   value={form.brandId || ''}
                   onChange={(e) => setForm({ ...form, brandId: e.target.value })}
@@ -839,12 +960,23 @@ export function MasterDataPage() {
                     <option key={b.id} value={b.id}>{b.name}</option>
                   ))}
                 </Select>
-                {brands.length === 0 && (
+                {brands.length === 0 && !canCreate && (
                   <p className="mt-1 text-[11px] text-amber-700">Create a brand first in the Brands tab.</p>
                 )}
               </div>
               <div>
-                <label className="block text-[12px] font-medium text-slate-700 mb-1">Category *</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[12px] font-medium text-slate-700">Category *</label>
+                  {canCreate && (
+                    <button
+                      type="button"
+                      onClick={openQuickCategory}
+                      className="text-[12px] font-semibold text-[#2563EB] hover:underline cursor-pointer shrink-0"
+                    >
+                      + Add Category
+                    </button>
+                  )}
+                </div>
                 <Select
                   value={form.categoryId || ''}
                   onChange={(e) => {
@@ -864,7 +996,7 @@ export function MasterDataPage() {
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </Select>
-                {categories.length === 0 && (
+                {categories.length === 0 && !canCreate && (
                   <p className="mt-1 text-[11px] text-amber-700">Create a category first in the Categories tab.</p>
                 )}
               </div>
@@ -1109,8 +1241,11 @@ export function MasterDataPage() {
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  maxLength={10}
                   value={form.phone || ''}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })}
+                  placeholder="10-digit phone number"
                   className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
                 />
               </div>
@@ -1190,6 +1325,167 @@ export function MasterDataPage() {
               </div>
             </div>
           )}
+        </form>
+      </Modal>
+
+      {/* Quick Add Brand Modal (inside Product form) */}
+      <Modal
+        open={quickBrandOpen}
+        onClose={() => {
+          if (!quickBrandSaving) setQuickBrandOpen(false);
+        }}
+        title="Quick Add Brand"
+        size="sm"
+        zClassName="z-[70]"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setQuickBrandOpen(false)}
+              disabled={quickBrandSaving}
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="quick-brand-form"
+              disabled={quickBrandSaving}
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer disabled:opacity-60"
+            >
+              {quickBrandSaving ? 'Adding...' : 'Add Brand'}
+            </button>
+          </>
+        }
+      >
+        <form id="quick-brand-form" onSubmit={handleQuickBrandSubmit} className="space-y-3.5">
+          {quickBrandError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {quickBrandError}
+            </div>
+          )}
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Brand Name *</label>
+            <input
+              type="text"
+              value={quickBrand.name}
+              onChange={(e) => setQuickBrand({ ...quickBrand, name: e.target.value })}
+              placeholder="e.g. Samsung"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Country of Origin</label>
+            <input
+              type="text"
+              value={quickBrand.origin}
+              onChange={(e) => setQuickBrand({ ...quickBrand, origin: e.target.value })}
+              placeholder="e.g. South Korea"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Service Center Helpline</label>
+            <input
+              type="text"
+              value={quickBrand.supportContact}
+              onChange={(e) => setQuickBrand({ ...quickBrand, supportContact: e.target.value })}
+              placeholder="e.g. 1800-40-7267864"
+              className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* Quick Add Category Modal (inside Product form) */}
+      <Modal
+        open={quickCatOpen}
+        onClose={() => {
+          if (!quickCatSaving) setQuickCatOpen(false);
+        }}
+        title="Quick Add Category"
+        size="sm"
+        zClassName="z-[70]"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setQuickCatOpen(false)}
+              disabled={quickCatSaving}
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="quick-category-form"
+              disabled={quickCatSaving}
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer disabled:opacity-60"
+            >
+              {quickCatSaving ? 'Adding...' : 'Add Category'}
+            </button>
+          </>
+        }
+      >
+        <form id="quick-category-form" onSubmit={handleQuickCategorySubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          {quickCatError && (
+            <div className="sm:col-span-2 text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {quickCatError}
+            </div>
+          )}
+          <div className="sm:col-span-2">
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Category Name *</label>
+            <input
+              type="text"
+              value={quickCat.name}
+              onChange={(e) => setQuickCat({ ...quickCat, name: e.target.value })}
+              placeholder="e.g. Smartphones"
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Type</label>
+            <Select
+              value={quickCat.type}
+              onChange={(e) => setQuickCat({ ...quickCat, type: e.target.value })}
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+            >
+              {Object.entries(CATEGORY_TYPE_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Default HSN</label>
+            <input
+              type="text"
+              value={quickCat.defaultHsn}
+              onChange={(e) => setQuickCat({ ...quickCat, defaultHsn: e.target.value })}
+              className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Default GST (%)</label>
+            <Select
+              value={quickCat.defaultGst}
+              onChange={(e) => setQuickCat({ ...quickCat, defaultGst: Number(e.target.value) })}
+              className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+            >
+              {[0, 5, 12, 18, 28].map((r) => (
+                <option key={r} value={r}>{r}%</option>
+              ))}
+            </Select>
+          </div>
+          <div className="flex items-center gap-2 sm:pt-5">
+            <input
+              id="quickCatTrack"
+              type="checkbox"
+              checked={Boolean(quickCat.trackImei)}
+              onChange={(e) => setQuickCat({ ...quickCat, trackImei: e.target.checked })}
+              className="rounded border-slate-300"
+            />
+            <label htmlFor="quickCatTrack" className="text-[13px] text-slate-700">Track IMEI by default</label>
+          </div>
         </form>
       </Modal>
     </div>

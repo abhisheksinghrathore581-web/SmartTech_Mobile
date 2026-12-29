@@ -7,7 +7,7 @@ const supplierIdParamValidator = [
 const createSupplierValidator = [
   body('name').trim().notEmpty().withMessage('Supplier name is required.'),
   body('contactPerson').optional().trim().isString(),
-  body('phone').trim().isLength({ min: 7, max: 20 }).withMessage('Valid phone number is required.'),
+  body('phone').trim().matches(/^\d{10}$/).withMessage('Phone number must be exactly 10 digits.'),
   body('email').optional({ checkFalsy: true }).trim().isEmail().withMessage('Valid email is required.').normalizeEmail(),
   body('gstin').optional().trim().isString(),
   body('address').optional().trim().isString(),
@@ -20,7 +20,7 @@ const updateSupplierValidator = [
   ...supplierIdParamValidator,
   body('name').optional().trim().notEmpty().withMessage('Supplier name cannot be empty.'),
   body('contactPerson').optional().trim().isString(),
-  body('phone').optional().trim().isLength({ min: 7, max: 20 }).withMessage('Valid phone number is required.'),
+  body('phone').optional().trim().matches(/^\d{10}$/).withMessage('Phone number must be exactly 10 digits.'),
   body('email').optional({ checkFalsy: true }).trim().isEmail().withMessage('Valid email is required.').normalizeEmail(),
   body('gstin').optional().trim().isString(),
   body('address').optional().trim().isString(),

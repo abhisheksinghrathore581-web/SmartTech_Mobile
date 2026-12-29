@@ -68,9 +68,16 @@ export function TenantManagementPage() {
 
   const handleCreateTenant = async (e) => {
     e.preventDefault();
+    if (!/^\d{10}$/.test(String(createForm.phone || '').trim())) {
+      notify('Phone number must be exactly 10 digits.', 'error');
+      return;
+    }
     setSavingCreate(true);
     try {
-      await api.sa.createTenant(createForm);
+      await api.sa.createTenant({
+        ...createForm,
+        phone: String(createForm.phone).trim(),
+      });
       notify('Tenant organization created successfully.');
       setCreateOpen(false);
       setCreateForm(EMPTY_CREATE_FORM);
@@ -99,9 +106,16 @@ export function TenantManagementPage() {
   const handleSaveEdit = async (e) => {
     e.preventDefault();
     if (!editTenant) return;
+    if (!/^\d{10}$/.test(String(editForm.phone || '').trim())) {
+      notify('Phone number must be exactly 10 digits.', 'error');
+      return;
+    }
     setSavingEdit(true);
     try {
-      await api.sa.updateTenant(editTenant._id, editForm);
+      await api.sa.updateTenant(editTenant._id, {
+        ...editForm,
+        phone: String(editForm.phone).trim(),
+      });
       notify('Tenant profile updated.');
       setEditTenant(null);
       await fetchTenants();
@@ -358,8 +372,17 @@ export function TenantManagementPage() {
               <input required type="email" value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone *</label>
-              <input required type="text" value={createForm.phone} onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
+              <input
+                required
+                type="text"
+                inputMode="numeric"
+                maxLength={10}
+                value={createForm.phone}
+                onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })}
+                placeholder="10-digit phone number"
+                className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">GSTIN</label>
@@ -423,8 +446,17 @@ export function TenantManagementPage() {
               <input required type="email" value={editForm.email || ''} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
             </div>
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone *</label>
-              <input required type="text" value={editForm.phone || ''} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg" />
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
+              <input
+                required
+                type="text"
+                inputMode="numeric"
+                maxLength={10}
+                value={editForm.phone || ''}
+                onChange={(e) => setEditForm({ ...editForm, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })}
+                placeholder="10-digit phone number"
+                className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">GSTIN</label>

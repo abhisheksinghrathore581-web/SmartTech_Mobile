@@ -6,7 +6,7 @@ const customerIdParamValidator = [
 
 const createCustomerValidator = [
   body('name').trim().notEmpty().withMessage('Customer name is required.'),
-  body('phone').trim().isLength({ min: 7, max: 20 }).withMessage('Valid phone number is required.'),
+  body('phone').trim().matches(/^\d{10}$/).withMessage('Phone number must be exactly 10 digits.'),
   body('email').optional({ checkFalsy: true }).trim().isEmail().withMessage('Valid email is required.').normalizeEmail(),
   body('gstin').optional().trim().isString(),
   body('address').optional().trim().isString(),
@@ -18,7 +18,7 @@ const createCustomerValidator = [
 const updateCustomerValidator = [
   ...customerIdParamValidator,
   body('name').optional().trim().notEmpty().withMessage('Customer name cannot be empty.'),
-  body('phone').optional().trim().isLength({ min: 7, max: 20 }).withMessage('Valid phone number is required.'),
+  body('phone').optional().trim().matches(/^\d{10}$/).withMessage('Phone number must be exactly 10 digits.'),
   body('email').optional({ checkFalsy: true }).trim().isEmail().withMessage('Valid email is required.').normalizeEmail(),
   body('gstin').optional().trim().isString(),
   body('address').optional().trim().isString(),

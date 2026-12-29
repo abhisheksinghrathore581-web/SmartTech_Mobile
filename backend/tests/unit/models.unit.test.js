@@ -125,6 +125,24 @@ describe('Mongoose Models & Schema Integrity (All 29 Models)', () => {
         customerType: 'unknown_type'
       })
     ).rejects.toThrow();
+
+    // Non-10-digit phone numbers must be rejected
+    await expect(
+      Tenant.create({
+        businessName: 'Short Phone Store',
+        ownerName: 'Owner',
+        email: 'short@store.local',
+        phone: '1234567'
+      })
+    ).rejects.toThrow();
+
+    await expect(
+      Customer.create({
+        tenantId: new mongoose.Types.ObjectId(),
+        name: 'Long Phone Customer',
+        phone: '919876543210'
+      })
+    ).rejects.toThrow();
   });
 
   test('unique indexes prevent duplicate TenantSetting, Product SKU, and IMEI numbers', async () => {

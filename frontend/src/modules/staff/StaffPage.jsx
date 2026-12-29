@@ -205,8 +205,8 @@ export function StaffPage() {
       setFormError('Staff name is required.');
       return;
     }
-    if (phone.length < 7 || phone.length > 20) {
-      setFormError('Enter a valid phone number (7 to 20 characters).');
+    if (!/^\d{10}$/.test(phone)) {
+      setFormError('Enter a valid 10-digit phone number.');
       return;
     }
     if (!form.joinedDate) {
@@ -641,12 +641,14 @@ export function StaffPage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone *</label>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
               <input
                 type="text"
+                inputMode="numeric"
+                maxLength={10}
                 required
                 value={form.phone || ''}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })}
                 className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
                 placeholder="9829045120"
               />

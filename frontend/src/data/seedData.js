@@ -73,7 +73,7 @@ export function createSeedData() {
     state: 'Rajasthan',
     stateCode: '08',
     pincode: '302001',
-    phone: '+91 98290 45120',
+    phone: '9829045120',
     email: 'billing@smarttechjaipur.in',
     gstin: '08AABCS1429B1Z5',
     pan: 'AABCS1429B',

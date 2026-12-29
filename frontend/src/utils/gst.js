@@ -125,8 +125,8 @@ export function isValidIMEI(imei) {
 }
 
 export function isValidPhone(phone) {
-  const cleaned = String(phone || '').replace(/[\s\-+]/g, '');
-  return /^(\d{10}|91\d{10})$/.test(cleaned);
+  const cleaned = String(phone || '').trim();
+  return /^\d{10}$/.test(cleaned);
 }
 
 export function isValidGSTIN(gstin) {

@@ -110,8 +110,8 @@ export function SettingsPage() {
       setFormError('Store email is required.');
       return;
     }
-    if (String(tenantForm.phone || '').trim().length < 7) {
-      setFormError('Enter a valid store phone number (minimum 7 characters).');
+    if (!/^\d{10}$/.test(String(tenantForm.phone || '').trim())) {
+      setFormError('Enter a valid 10-digit store phone number.');
       return;
     }
     if (!isValidGSTIN(tenantForm.gstin)) {
@@ -306,12 +306,15 @@ export function SettingsPage() {
               />
             </div>
             <div>
-              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Phone *</label>
+              <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
               <input
                 disabled={!canEdit || loading}
                 type="text"
+                inputMode="numeric"
+                maxLength={10}
                 value={tenantForm.phone}
-                onChange={(e) => setTenantForm({ ...tenantForm, phone: e.target.value })}
+                onChange={(e) => setTenantForm({ ...tenantForm, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })}
+                placeholder="10-digit phone number"
                 className="w-full h-10 px-3 text-[13.5px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
               />
             </div>

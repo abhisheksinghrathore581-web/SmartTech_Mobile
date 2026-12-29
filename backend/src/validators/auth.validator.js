@@ -29,8 +29,8 @@ const updateProfileValidator = [
   body('phone')
     .optional({ checkFalsy: true })
     .trim()
-    .isLength({ min: 7, max: 20 })
-    .withMessage('Valid phone number is required.'),
+    .matches(/^\d{10}$/)
+    .withMessage('Phone number must be exactly 10 digits.'),
   body('currentPassword')
     .optional({ checkFalsy: true })
     .isString()
