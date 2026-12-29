@@ -2,6 +2,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ERPProvider, useERP } from './context/ERPContext';
 import { AppShell } from './components/layout/AppShell';
 import { LoginScreen } from './components/auth/LoginScreen';
+import { SuperAdminLoginScreen } from './components/auth/SuperAdminLoginScreen';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { DashboardPage } from './modules/dashboard/DashboardPage';
@@ -44,17 +45,18 @@ function ProtectedShell() {
   return <AppShell />;
 }
 
-function PublicLoginRoute() {
+function PublicLoginRoute({ isSuperAdmin = false }) {
   const { currentUser } = useERP();
   const location = useLocation();
 
   if (currentUser) {
     const redirectFrom = location.state?.from?.pathname;
-    const target = redirectFrom && redirectFrom !== '/login' ? redirectFrom : '/dashboard';
+    const isAuthRoute = redirectFrom === '/login' || redirectFrom === '/sa/login';
+    const target = redirectFrom && !isAuthRoute ? redirectFrom : '/dashboard';
     return <Navigate to={target} replace />;
   }
 
-  return <LoginScreen />;
+  return isSuperAdmin ? <SuperAdminLoginScreen /> : <LoginScreen />;
 }
 
 function ERPWorkspace() {
@@ -64,6 +66,7 @@ function ERPWorkspace() {
     <>
       <Routes>
         <Route path="/login" element={<PublicLoginRoute />} />
+        <Route path="/sa/login" element={<PublicLoginRoute isSuperAdmin />} />
 
         <Route element={<ProtectedShell />}>
           <Route index element={<Navigate to="/dashboard" replace />} />

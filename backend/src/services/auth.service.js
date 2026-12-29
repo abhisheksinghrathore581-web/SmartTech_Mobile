@@ -9,8 +9,9 @@ const { recordAuditLog } = require('./auditLog.service');
 
 /**
  * Authenticate a user by email and password and issue a JWT token.
+ * Optionally enforces a required role (e.g., Super Admin portal).
  */
-async function login({ email, password }) {
+async function login({ email, password, requiredRole = null }) {
   const normalizedEmail = String(email).trim().toLowerCase();
 
   const user = await User.findOne({ email: normalizedEmail }).select('+password');
@@ -27,18 +28,34 @@ async function login({ email, password }) {
     throw new ApiError(401, 'Invalid email or password.');
   }
 
-  const [tenant, role, staff] = await Promise.all([
-    Tenant.findById(user.tenantId),
-    Role.findOne({ _id: user.roleId, tenantId: user.tenantId }),
-    Staff.findOne({ tenantId: user.tenantId, userId: user._id }).lean()
-  ]);
-
-  if (!tenant || tenant.status !== 'active') {
-    throw new ApiError(403, 'Tenant account is inactive.');
-  }
-
+  const role = await Role.findById(user.roleId);
   if (!role || !role.isActive) {
     throw new ApiError(403, 'Assigned role is inactive.');
+  }
+
+  let isPlatformSuperAdmin = false;
+  let staff = null;
+  if (user.tenantId) {
+    if (!role.tenantId || String(role.tenantId) !== String(user.tenantId)) {
+      throw new ApiError(403, 'Assigned role does not belong to the user tenant.');
+    }
+    const [tenant, linkedStaff] = await Promise.all([
+      Tenant.findById(user.tenantId),
+      Staff.findOne({ tenantId: user.tenantId, userId: user._id }).lean()
+    ]);
+    if (!tenant || tenant.status !== 'active') {
+      throw new ApiError(403, 'Tenant account is inactive.');
+    }
+    staff = linkedStaff;
+  } else {
+    if (role.name !== 'Super Admin' || role.tenantId !== null) {
+      throw new ApiError(403, 'User is missing a valid tenant assignment.');
+    }
+    isPlatformSuperAdmin = true;
+  }
+
+  if (requiredRole && role.name !== requiredRole) {
+    throw new ApiError(403, `Access denied. ${requiredRole} privileges are required for this portal.`);
   }
 
   user.lastLogin = new Date();
@@ -54,12 +71,12 @@ async function login({ email, password }) {
 
   const token = generateAccessToken({
     userId: user._id,
-    tenantId: user.tenantId,
+    tenantId: user.tenantId || null,
     roleId: role._id
   });
 
   await recordAuditLog({
-    tenantId: user.tenantId,
+    tenantId: user.tenantId || null,
     userId: user._id,
     action: 'LOGIN',
     module: 'auth',
@@ -71,12 +88,13 @@ async function login({ email, password }) {
     user: {
       id: user._id,
       email: user.email,
-      name: staff?.name || user.email.split('@')[0],
+      name: staff?.name || (isPlatformSuperAdmin ? 'Platform Super Admin' : user.email.split('@')[0]),
       phone: staff?.phone || '',
       designation: staff?.designation || role.name,
       status: user.status,
       lastLogin: user.lastLogin,
-      tenantId: user.tenantId,
+      tenantId: user.tenantId || null,
+      isPlatformSuperAdmin,
       role: {
         id: role._id,
         name: role.name
@@ -98,11 +116,15 @@ async function getCurrentUserContext(userId) {
     throw new ApiError(404, 'User not found.');
   }
 
+  const isPlatformSuperAdmin = !user.tenantId && user.roleId?.name === 'Super Admin';
+
   const [rolePermissions, staff] = await Promise.all([
     RolePermission.find({ roleId: user.roleId._id })
       .populate('permissionId', 'module action description')
       .lean(),
-    Staff.findOne({ tenantId: user.tenantId._id || user.tenantId, userId: user._id }).lean()
+    user.tenantId
+      ? Staff.findOne({ tenantId: user.tenantId._id || user.tenantId, userId: user._id }).lean()
+      : Promise.resolve(null)
   ]);
 
   const permissions = rolePermissions
@@ -112,12 +134,13 @@ async function getCurrentUserContext(userId) {
   return {
     id: user._id,
     email: user.email,
-    name: staff?.name || user.email.split('@')[0],
+    name: staff?.name || (isPlatformSuperAdmin ? 'Platform Super Admin' : user.email.split('@')[0]),
     phone: staff?.phone || '',
     designation: staff?.designation || user.roleId?.name || '',
     status: user.status,
     lastLogin: user.lastLogin,
-    tenant: user.tenantId,
+    tenant: user.tenantId || null,
+    isPlatformSuperAdmin,
     role: user.roleId,
     staff: staff || null,
     permissions
@@ -127,8 +150,8 @@ async function getCurrentUserContext(userId) {
 /**
  * Allow an authenticated user to update their own profile (email, linked staff name/phone, password).
  */
-async function updateOwnProfile(userId, tenantId, payload = {}) {
-  const user = await User.findOne({ _id: userId, tenantId }).select('+password');
+async function updateOwnProfile(userId, _tenantId, payload = {}) {
+  const user = await User.findById(userId).select('+password');
   if (!user) {
     throw new ApiError(404, 'User not found.');
   }
@@ -158,17 +181,16 @@ async function updateOwnProfile(userId, tenantId, payload = {}) {
   await user.save();
 
   const role = await Role.findById(user.roleId).lean();
-  let staff = await Staff.findOne({ tenantId, userId: user._id });
-
-  if (payload.name !== undefined || payload.phone !== undefined) {
+  if (user.tenantId && (payload.name !== undefined || payload.phone !== undefined)) {
+    let staff = await Staff.findOne({ tenantId: user.tenantId, userId: user._id });
     if (staff) {
       if (payload.name !== undefined) staff.name = payload.name;
       if (payload.phone !== undefined) staff.phone = payload.phone;
       await staff.save();
     } else if (payload.name) {
-      const tenant = await Tenant.findById(tenantId).lean();
+      const tenant = await Tenant.findById(user.tenantId).lean();
       staff = await Staff.create({
-        tenantId,
+        tenantId: user.tenantId,
         userId: user._id,
         name: payload.name,
         phone: payload.phone || tenant?.phone || '0000000000',
@@ -181,7 +203,7 @@ async function updateOwnProfile(userId, tenantId, payload = {}) {
   }
 
   await recordAuditLog({
-    tenantId,
+    tenantId: user.tenantId || null,
     userId: user._id,
     action: 'UPDATE',
     module: 'auth',

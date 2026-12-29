@@ -5,7 +5,7 @@ const roleSchema = new mongoose.Schema(
     tenantId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Tenant',
-      required: [true, 'Tenant ID is required']
+      default: null
     },
     name: {
       type: String,
@@ -28,7 +28,20 @@ const roleSchema = new mongoose.Schema(
   }
 );
 
-roleSchema.index({ tenantId: 1, name: 1 }, { unique: true });
+roleSchema.index(
+  { tenantId: 1, name: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { tenantId: { $type: 'objectId' } }
+  }
+);
+roleSchema.index(
+  { name: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { tenantId: null }
+  }
+);
 roleSchema.index({ tenantId: 1, isActive: 1 });
 
 module.exports = mongoose.models.Role || mongoose.model('Role', roleSchema);

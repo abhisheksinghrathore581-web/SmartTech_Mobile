@@ -86,10 +86,17 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(await Permission.countDocuments()).toBe(firstRun.permissionsCount);
     expect(await RolePermission.countDocuments()).toBe(firstRun.rolePermissionCount);
 
-    const superAdminRole = await Role.findOne({ tenantId: firstRun.tenant._id, name: 'Super Admin' });
+    const superAdminRole = await Role.findOne({ name: 'Super Admin', tenantId: null });
     expect(superAdminRole).toBeTruthy();
+    expect(superAdminRole.tenantId).toBeNull();
     const superAdminPermCount = await RolePermission.countDocuments({ roleId: superAdminRole._id });
     expect(superAdminPermCount).toBe(firstRun.permissionsCount);
+
+    if (process.env.SEED_SUPER_ADMIN_EMAIL) {
+      const superAdminUser = await User.findOne({ email: process.env.SEED_SUPER_ADMIN_EMAIL.toLowerCase() });
+      expect(superAdminUser).toBeTruthy();
+      expect(superAdminUser.tenantId).toBeNull();
+    }
   }, 30000);
 
   test('unauthenticated requests are rejected, empty DB returns zeroed dashboard metrics, and RBAC enforces permissions', async () => {
@@ -119,15 +126,22 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
       .send({ name: 'Unauthorized Supplier', phone: '9876543210' });
     expect(forbiddenRes.status).toBe(403);
 
-    // Seeded Super Admin can log in and access protected endpoints
+    // Seeded Super Admin can log in via /api/auth/sa/login; non-Super Admin is rejected with 403
+    const nonSuperPortalRes = await request(app)
+      .post('/api/auth/sa/login')
+      .send({ email: 'sales@smarttech.local', password: 'SalesPass123!' });
+    expect(nonSuperPortalRes.status).toBe(403);
+
     if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD) {
       const superLoginRes = await request(app)
-        .post('/api/auth/login')
+        .post('/api/auth/sa/login')
         .send({
           email: process.env.SEED_SUPER_ADMIN_EMAIL,
           password: process.env.SEED_SUPER_ADMIN_PASSWORD
         });
       expect(superLoginRes.status).toBe(200);
+      expect(superLoginRes.body.data.user.tenantId).toBeNull();
+      expect(superLoginRes.body.data.user.isPlatformSuperAdmin).toBe(true);
       expect(superLoginRes.body.data.user.role.name).toBe('Super Admin');
       expect(superLoginRes.body.data.user.permissions.length).toBeGreaterThan(50);
 

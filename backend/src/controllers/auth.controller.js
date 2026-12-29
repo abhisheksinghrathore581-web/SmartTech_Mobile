@@ -10,6 +10,17 @@ const login = asyncHandler(async (req, res) => {
   });
 });
 
+const superAdminLogin = asyncHandler(async (req, res) => {
+  const result = await authService.login({
+    ...req.body,
+    requiredRole: 'Super Admin'
+  });
+  return sendSuccess(res, {
+    message: 'Super Admin login successful.',
+    data: result
+  });
+});
+
 const getMe = asyncHandler(async (req, res) => {
   const profile = await authService.getCurrentUserContext(req.user.id);
   return sendSuccess(res, {
@@ -28,6 +39,7 @@ const updateProfile = asyncHandler(async (req, res) => {
 
 module.exports = {
   login,
+  superAdminLogin,
   getMe,
   updateProfile
 };

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   Mail,
@@ -10,7 +10,7 @@ import {
   ReceiptIndianRupee,
   ShieldCheck,
 } from 'lucide-react';
-import { useERP } from '../../context/ERPContext';
+import { useLoginForm } from './useLoginForm';
 import { BrandLogo } from '../ui/BrandLogo';
 import { Footer } from '../ui/Footer';
 
@@ -33,28 +33,19 @@ const HIGHLIGHTS = [
 ];
 
 export function LoginScreen() {
-  const { login, backendHealth, checkBackendHealth } = useERP();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
-    if (!email.trim() || !password.trim()) {
-      setError('Enter both email and password.');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const res = await login(email, password);
-      if (!res.ok) setError(res.error);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const {
+    email,
+    setEmail,
+    password,
+    setPassword,
+    showPassword,
+    toggleShowPassword,
+    error,
+    submitting,
+    backendHealth,
+    checkBackendHealth,
+    handleSubmit,
+  } = useLoginForm({ superAdmin: false });
 
   const statusBadge = (
     <button
@@ -228,7 +219,7 @@ export function LoginScreen() {
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
+                  onClick={toggleShowPassword}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
                 >
@@ -253,7 +244,9 @@ export function LoginScreen() {
         {/* Bottom Panel Footer */}
         <div className="text-[12px] text-slate-400 flex items-center justify-between">
           <span>SmartTech Mobile ERP</span>
-          <span>Authorized store staff only</span>
+          <Link to="/sa/login" className="text-slate-500 hover:text-[#1D4ED8] font-medium transition-colors">
+            Super Admin Portal →
+          </Link>
         </div>
       </div>
     </div>

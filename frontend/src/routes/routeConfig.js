@@ -38,7 +38,7 @@ export function getModulePath(moduleKey, intent = null) {
  */
 export function getModuleKeyFromPath(pathname = '') {
   const clean = String(pathname).toLowerCase().replace(/\/+$/, '') || '/';
-  if (clean === '/' || clean === '/login') return 'dashboard';
+  if (clean === '/' || clean === '/login' || clean === '/sa/login') return 'dashboard';
   if (clean === '/profile') return 'profile';
 
   const firstSegment = `/${clean.split('/').filter(Boolean)[0] || ''}`;

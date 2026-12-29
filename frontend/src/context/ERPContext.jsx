@@ -168,6 +168,7 @@ export function ERPProvider({ children }) {
               phone: profile.phone || profile.staff?.phone || '',
               designation: profile.designation || profile.role?.name || '',
               lastLogin: profile.lastLogin || null,
+              isPlatformSuperAdmin: Boolean(profile.isPlatformSuperAdmin),
               role: profile.role?.name || 'Owner',
               permissions: profile.permissions || [],
               active: profile.status === 'active',
@@ -242,10 +243,12 @@ export function ERPProvider({ children }) {
 
   // Auth actions — strictly authenticate against backend JWT API
   const login = useCallback(
-    async (email, password) => {
+    async (email, password, { superAdmin = false } = {}) => {
       const normalizedEmail = String(email || '').trim().toLowerCase();
       try {
-        const res = await api.auth.login({ email: normalizedEmail, password });
+        const res = superAdmin
+          ? await api.auth.superAdminLogin({ email: normalizedEmail, password })
+          : await api.auth.login({ email: normalizedEmail, password });
         const backendUser = res?.data?.user;
         if (backendUser) {
           const authenticatedUser = {
@@ -255,6 +258,7 @@ export function ERPProvider({ children }) {
             phone: backendUser.phone || '',
             designation: backendUser.designation || backendUser.role?.name || '',
             lastLogin: backendUser.lastLogin || null,
+            isPlatformSuperAdmin: Boolean(backendUser.isPlatformSuperAdmin),
             role: backendUser.role?.name || 'Owner',
             permissions: backendUser.permissions || [],
             active: backendUser.status === 'active',
@@ -263,7 +267,10 @@ export function ERPProvider({ children }) {
           setBackendHealth('online');
           setCurrentUser(authenticatedUser);
           const redirectFrom = location.state?.from?.pathname;
-          const target = redirectFrom && redirectFrom !== '/login' ? redirectFrom : '/dashboard';
+          const target =
+            redirectFrom && redirectFrom !== '/login' && redirectFrom !== '/sa/login'
+              ? redirectFrom
+              : '/dashboard';
           routerNavigate(target, { replace: true });
           notify(`Signed in as ${authenticatedUser.email} (${authenticatedUser.role})`);
           await refreshDashboard();
@@ -300,14 +307,15 @@ export function ERPProvider({ children }) {
   );
 
   const logout = useCallback(() => {
+    const wasSuperAdmin = currentUser?.role === 'Super Admin';
     api.auth.logout();
     saveStoredBackendUser(null);
     setDashboardData(null);
     setDashboardError(null);
     setCurrentUser(null);
     storageService.saveSession(null);
-    routerNavigate('/login', { replace: true });
-  }, [routerNavigate]);
+    routerNavigate(wasSuperAdmin ? '/sa/login' : '/login', { replace: true });
+  }, [currentUser, routerNavigate]);
 
   const updateProfile = useCallback(
     async (payload) => {
@@ -322,6 +330,7 @@ export function ERPProvider({ children }) {
             phone: profile.phone || profile.staff?.phone || '',
             designation: profile.designation || profile.role?.name || '',
             lastLogin: profile.lastLogin || null,
+            isPlatformSuperAdmin: Boolean(profile.isPlatformSuperAdmin),
             role: profile.role?.name || currentUser?.role || 'Owner',
             permissions: profile.permissions || currentUser?.permissions || [],
             active: profile.status === 'active',

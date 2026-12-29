@@ -69,7 +69,7 @@ apiClient.interceptors.response.use(
     const payload = error.response?.data;
     const requestUrl = error.config?.url || '';
 
-    if (status === 401 && !requestUrl.includes('/auth/login')) {
+    if (status === 401 && !requestUrl.includes('/auth/login') && !requestUrl.includes('/auth/sa/login')) {
       clearAuthToken();
     }
 
@@ -121,14 +121,17 @@ export const dashboardApi = {
   get: () => apiClient.get('/dashboard')
 };
 
+async function authenticateAt(endpoint, credentials) {
+  const res = await apiClient.post(endpoint, credentials);
+  if (res?.data?.token) {
+    setAuthToken(res.data.token);
+  }
+  return res;
+}
+
 export const authApi = {
-  async login(credentials) {
-    const res = await apiClient.post('/auth/login', credentials);
-    if (res?.data?.token) {
-      setAuthToken(res.data.token);
-    }
-    return res;
-  },
+  login: (credentials) => authenticateAt('/auth/login', credentials),
+  superAdminLogin: (credentials) => authenticateAt('/auth/sa/login', credentials),
   getMe: () => apiClient.get('/auth/me'),
   updateProfile: (payload) => apiClient.put('/auth/profile', payload),
   logout: () => {

@@ -5,7 +5,7 @@ const auditLogSchema = new mongoose.Schema(
     tenantId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Tenant',
-      required: [true, 'Tenant ID is required']
+      default: null
     },
     userId: {
       type: mongoose.Schema.Types.ObjectId,

@@ -9,13 +9,27 @@ const { seedRolePermissions } = require('./rolePermissions.seed');
 
 /**
  * Run all idempotent database seeds in strict dependency order.
- * Optionally creates initial Owner and Super Admin users when corresponding env credentials are set.
+ * Optionally creates initial Owner (tenant-scoped) and Super Admin (tenantId: null) users.
  */
-async function bootstrapSeededUser({ tenantId, role, email, password }) {
+async function bootstrapSeededUser({ tenantId = null, role, email, password }) {
   if (!role || !email || !password) return null;
   const normalizedEmail = email.trim().toLowerCase();
   const existing = await User.findOne({ email: normalizedEmail });
-  if (existing) return existing;
+  if (existing) {
+    let updated = false;
+    if ((existing.tenantId ? String(existing.tenantId) : null) !== (tenantId ? String(tenantId) : null)) {
+      existing.tenantId = tenantId;
+      updated = true;
+    }
+    if (String(existing.roleId) !== String(role._id)) {
+      existing.roleId = role._id;
+      updated = true;
+    }
+    if (updated) {
+      await existing.save();
+    }
+    return existing;
+  }
 
   return User.create({
     tenantId,
@@ -27,6 +41,7 @@ async function bootstrapSeededUser({ tenantId, role, email, password }) {
 }
 
 async function runSeeds() {
+  await User.syncIndexes();
   const tenant = await seedTenant();
   const tenantSetting = await seedTenantSetting(tenant._id);
   const roleMap = await seedRoles(tenant._id);
@@ -46,7 +61,7 @@ async function runSeeds() {
       password: seedAdminPassword
     }),
     bootstrapSeededUser({
-      tenantId: tenant._id,
+      tenantId: null,
       role: roleMap.get('Super Admin'),
       email: seedSuperAdminEmail,
       password: seedSuperAdminPassword

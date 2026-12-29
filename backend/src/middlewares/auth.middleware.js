@@ -30,17 +30,25 @@ const authenticate = asyncHandler(async (req, _res, next) => {
     throw new ApiError(403, `User account is ${user.status}. Access denied.`);
   }
 
-  const [tenant, role] = await Promise.all([
-    Tenant.findById(user.tenantId),
-    Role.findOne({ _id: user.roleId, tenantId: user.tenantId })
-  ]);
-
-  if (!tenant || tenant.status !== 'active') {
-    throw new ApiError(403, 'Tenant account is inactive or unavailable.');
-  }
-
+  const role = await Role.findById(user.roleId);
   if (!role || !role.isActive) {
     throw new ApiError(403, 'Assigned user role is inactive or unavailable.');
+  }
+
+  let isPlatformSuperAdmin = false;
+  if (user.tenantId) {
+    if (!role.tenantId || String(role.tenantId) !== String(user.tenantId)) {
+      throw new ApiError(403, 'Assigned role does not belong to the user tenant.');
+    }
+    const tenant = await Tenant.findById(user.tenantId);
+    if (!tenant || tenant.status !== 'active') {
+      throw new ApiError(403, 'Tenant account is inactive or unavailable.');
+    }
+  } else {
+    if (role.name !== 'Super Admin' || role.tenantId !== null) {
+      throw new ApiError(403, 'User is missing a valid tenant assignment.');
+    }
+    isPlatformSuperAdmin = true;
   }
 
   const rolePermissions = await RolePermission.find({ roleId: role._id })
@@ -57,8 +65,9 @@ const authenticate = asyncHandler(async (req, _res, next) => {
   req.user = {
     id: user._id.toString(),
     _id: user._id,
-    tenantId: user.tenantId.toString(),
-    tenantObjectId: user.tenantId,
+    tenantId: user.tenantId ? user.tenantId.toString() : null,
+    tenantObjectId: user.tenantId || null,
+    isPlatformSuperAdmin,
     roleId: role._id.toString(),
     roleName: role.name,
     email: user.email,
@@ -66,7 +75,7 @@ const authenticate = asyncHandler(async (req, _res, next) => {
     permissions: permissionSet
   };
 
-  req.tenantId = user.tenantId;
+  req.tenantId = user.tenantId || null;
   next();
 });
 

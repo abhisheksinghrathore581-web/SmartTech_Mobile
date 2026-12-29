@@ -13,7 +13,7 @@ function generateAccessToken(payload) {
   return jwt.sign(
     {
       sub: String(payload.userId),
-      tenantId: String(payload.tenantId),
+      tenantId: payload.tenantId ? String(payload.tenantId) : null,
       roleId: String(payload.roleId)
     },
     env.jwtSecret,

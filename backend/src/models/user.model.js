@@ -6,7 +6,7 @@ const userSchema = new mongoose.Schema(
     tenantId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Tenant',
-      required: [true, 'Tenant ID is required']
+      default: null
     },
     roleId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -57,7 +57,13 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ email: 1 }, { unique: true });
-userSchema.index({ tenantId: 1, email: 1 }, { unique: true });
+userSchema.index(
+  { tenantId: 1, email: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { tenantId: { $type: 'objectId' } }
+  }
+);
 userSchema.index({ tenantId: 1, roleId: 1 });
 userSchema.index({ tenantId: 1, status: 1 });
 

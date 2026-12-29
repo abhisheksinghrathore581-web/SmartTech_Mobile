@@ -6,6 +6,7 @@ import { formatDateTime, getInitials } from '../../utils/format';
 
 export function ProfilePage() {
   const { currentUser, dashboardData, updateProfile, notify } = useERP();
+  const isPlatformSuperAdmin = Boolean(currentUser?.isPlatformSuperAdmin);
   const [name, setName] = useState(currentUser?.name || '');
   const [phone, setPhone] = useState(currentUser?.phone || '');
   const [email, setEmail] = useState(currentUser?.email || '');
@@ -25,7 +26,7 @@ export function ProfilePage() {
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
-    if (!name.trim()) {
+    if (!isPlatformSuperAdmin && !name.trim()) {
       notify('Display name is required.', 'error');
       return;
     }
@@ -35,11 +36,11 @@ export function ProfilePage() {
     }
     setSavingProfile(true);
     try {
-      await updateProfile({
-        name: name.trim(),
-        phone: phone.trim(),
-        email: email.trim(),
-      });
+      await updateProfile(
+        isPlatformSuperAdmin
+          ? { email: email.trim() }
+          : { name: name.trim(), phone: phone.trim(), email: email.trim() }
+      );
     } finally {
       setSavingProfile(false);
     }
@@ -99,7 +100,7 @@ export function ProfilePage() {
               </div>
               <div className="text-[13px] text-slate-500 mt-0.5 truncate">{currentUser?.email}</div>
               <div className="text-[12px] text-slate-400 mt-0.5">
-                {storeName}
+                {isPlatformSuperAdmin ? 'Platform Super Admin (Global Access)' : storeName}
                 {currentUser?.lastLogin ? ` · Last login: ${formatDateTime(currentUser.lastLogin)}` : ''}
               </div>
             </div>
@@ -111,44 +112,52 @@ export function ProfilePage() {
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
               <h3 className="text-[15px] font-semibold text-slate-900">Account Information</h3>
-              <p className="text-[12.5px] text-slate-500">Updates are saved directly to your MongoDB user and staff profile.</p>
+              <p className="text-[12.5px] text-slate-500">
+                {isPlatformSuperAdmin
+                  ? 'Platform Super Admin accounts are tenant-independent (not tied to a store staff record).'
+                  : 'Updates are saved directly to your MongoDB user and staff profile.'}
+              </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="profile-name" className="block text-[12.5px] font-medium text-slate-700 mb-1">
-                Full Name *
-              </label>
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="profile-name"
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full h-9.5 pl-9 pr-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
-                  placeholder="Enter your name"
-                />
-              </div>
-            </div>
+            {!isPlatformSuperAdmin && (
+              <>
+                <div>
+                  <label htmlFor="profile-name" className="block text-[12.5px] font-medium text-slate-700 mb-1">
+                    Full Name *
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="profile-name"
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      className="w-full h-9.5 pl-9 pr-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
+                      placeholder="Enter your name"
+                    />
+                  </div>
+                </div>
 
-            <div>
-              <label htmlFor="profile-phone" className="block text-[12.5px] font-medium text-slate-700 mb-1">
-                Phone Number
-              </label>
-              <div className="relative">
-                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="profile-phone"
-                  type="text"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full h-9.5 pl-9 pr-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
-                  placeholder="e.g. 9829045120"
-                />
-              </div>
-            </div>
+                <div>
+                  <label htmlFor="profile-phone" className="block text-[12.5px] font-medium text-slate-700 mb-1">
+                    Phone Number
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="profile-phone"
+                      type="text"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      className="w-full h-9.5 pl-9 pr-3 text-[13px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#1D4ED8]"
+                      placeholder="e.g. 9829045120"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             <div>
               <label htmlFor="profile-email" className="block text-[12.5px] font-medium text-slate-700 mb-1">
