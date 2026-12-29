@@ -553,5 +553,65 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(dashRes.body.data.recentSales).toHaveLength(1);
     expect(dashRes.body.data.openJobs).toHaveLength(1);
     expect(dashRes.body.data.metrics.paymentModeSplit).toEqual([{ name: 'UPI', value: 50000 }]);
+
+    // 8. Verify Master Data GET lists include live customer/supplier balances and PUT updates persist
+    // Sale 82600 was fully returned (SR-2026-001 = 82600), so net customer receivable is 0;
+    // Purchase 153400 had 1 returned unit (76700) and no payment allocation, so supplier payable is 76700.
+    const [customersListRes, suppliersListRes] = await Promise.all([
+      request(app).get('/api/customers').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/suppliers').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+    expect(customersListRes.status).toBe(200);
+    expect(customersListRes.body.data).toHaveLength(1);
+    expect(customersListRes.body.data[0].balance).toBe(0);
+
+    expect(suppliersListRes.status).toBe(200);
+    expect(suppliersListRes.body.data).toHaveLength(1);
+    expect(suppliersListRes.body.data[0].balance).toBe(76700);
+
+    const [
+      updBrandRes,
+      updCatRes,
+      updProdRes,
+      updCustRes,
+      updSupRes
+    ] = await Promise.all([
+      request(app)
+        .put(`/api/brands/${brandId}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ origin: 'South Korea', supportContact: '1800-SAMSUNG' }),
+      request(app)
+        .put(`/api/categories/${categoryId}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ defaultHsn: '8517' }),
+      request(app)
+        .put(`/api/products/${productId}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ variant: '12GB/256GB / Onyx Black', sellingPrice: 73999 }),
+      request(app)
+        .put(`/api/customers/${customerId}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ state: 'Gujarat', address: 'CG Road, Ahmedabad', openingBalance: 1500 }),
+      request(app)
+        .put(`/api/suppliers/${supplierId}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ contactPerson: 'Suresh Mehta', paymentTerms: 'Net 15' })
+    ]);
+    expect(updBrandRes.status).toBe(200);
+    expect(updBrandRes.body.data.origin).toBe('South Korea');
+    expect(updCatRes.status).toBe(200);
+    expect(updCatRes.body.data.defaultHsn).toBe('8517');
+    expect(updProdRes.status).toBe(200);
+    expect(updProdRes.body.data.variant).toBe('12GB/256GB / Onyx Black');
+    expect(updCustRes.status).toBe(200);
+    expect(updCustRes.body.data.state).toBe('Gujarat');
+    expect(updSupRes.status).toBe(200);
+    expect(updSupRes.body.data.paymentTerms).toBe('Net 15');
+
+    const customersAfterOpenBalRes = await request(app)
+      .get('/api/customers')
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(customersAfterOpenBalRes.status).toBe(200);
+    expect(customersAfterOpenBalRes.body.data[0].balance).toBe(1500);
   }, 30000);
 });

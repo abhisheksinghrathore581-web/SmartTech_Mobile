@@ -1,10 +1,15 @@
 const Customer = require('../models/customer.model');
 const Sales = require('../models/sales.model');
+const SalesReturn = require('../models/salesReturn.model');
 const ServiceJob = require('../models/serviceJob.model');
 const asyncHandler = require('../utils/asyncHandler.util');
 const { ApiError, sendSuccess, sendCreated } = require('../utils/apiResponse.util');
 const { findTenantRecord } = require('../utils/referenceValidator.util');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination.util');
+
+function round2(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
 
 const listCustomers = asyncHandler(async (req, res) => {
   const { page, limit, skip, sort } = parsePagination(req.query, { defaultSort: 'name' });
@@ -16,9 +21,47 @@ const listCustomers = asyncHandler(async (req, res) => {
     Customer.countDocuments(filter)
   ]);
 
+  const customerIds = items.map((c) => c._id);
+  const activeSales = customerIds.length > 0
+    ? await Sales.find({
+        tenantId: req.tenantId,
+        customerId: { $in: customerIds },
+        status: { $in: ['completed', 'partially_returned', 'returned'] }
+      }).lean()
+    : [];
+
+  const activeSaleIds = activeSales.map((s) => s._id);
+  const salesReturns = activeSaleIds.length > 0
+    ? await SalesReturn.find({
+        tenantId: req.tenantId,
+        salesId: { $in: activeSaleIds },
+        status: { $ne: 'cancelled' }
+      }).lean()
+    : [];
+
+  const returnedBySaleId = new Map();
+  for (const sr of salesReturns) {
+    const key = String(sr.salesId);
+    returnedBySaleId.set(key, round2((returnedBySaleId.get(key) || 0) + sr.grandTotal));
+  }
+
+  const dueByCustomerId = new Map();
+  for (const s of activeSales) {
+    const retAmt = returnedBySaleId.get(String(s._id)) || 0;
+    const netDue = Math.max(0, round2(s.grandTotal - retAmt));
+    const remaining = Math.max(0, round2(netDue - (Number(s.paidAmount) || 0)));
+    const custKey = String(s.customerId);
+    dueByCustomerId.set(custKey, round2((dueByCustomerId.get(custKey) || 0) + remaining));
+  }
+
+  const enrichedItems = items.map((customer) => ({
+    ...customer,
+    balance: round2((Number(customer.openingBalance) || 0) + (dueByCustomerId.get(String(customer._id)) || 0))
+  }));
+
   return sendSuccess(res, {
     message: 'Customers retrieved.',
-    data: items,
+    data: enrichedItems,
     meta: buildPaginationMeta(total, page, limit)
   });
 });

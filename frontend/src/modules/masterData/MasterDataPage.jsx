@@ -1,7 +1,7 @@
-import { useState, useMemo } from 'react';
-import { Plus, Pencil, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, Pencil, Trash2, RefreshCw } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import { getCustomerBalance, getProductLiveStock, getSupplierBalance } from '../../services/erpCalculations';
+import { api } from '../../services/api';
 import { formatINR, INDIAN_STATES } from '../../utils/format';
 import { isValidGSTIN, isValidPhone } from '../../utils/gst';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -9,67 +9,245 @@ import { DataTable } from '../../components/ui/DataTable';
 import { Modal } from '../../components/ui/Modal';
 import { StatusText } from '../../components/ui/StatusText';
 
+const CATEGORY_TYPE_LABELS = {
+  smartphone: 'Smartphone',
+  feature_phone: 'Feature Phone',
+  tablet: 'Tablet',
+  accessory: 'Accessory',
+  spare_part: 'Spare Part',
+  wearable: 'Wearable',
+  other: 'Other',
+};
+
+const CUSTOMER_TYPE_LABELS = {
+  retail: 'Retail (B2C)',
+  b2b: 'Business (B2B)',
+  wholesale: 'Wholesale',
+  walkin: 'Walk-in',
+};
+
+function extractApiError(err, fallback = 'Operation failed.') {
+  if (Array.isArray(err?.errors) && err.errors.length > 0) {
+    return err.errors.map((e) => e.message).join(' ');
+  }
+  return err?.message || fallback;
+}
+
+async function fetchAllPages(resourceApi, baseParams = {}) {
+  const firstRes = await resourceApi.list({ limit: 100, page: 1, ...baseParams });
+  const rows = Array.isArray(firstRes?.data) ? [...firstRes.data] : [];
+  const totalPages = firstRes?.meta?.totalPages || 1;
+  if (totalPages > 1) {
+    const restResponses = await Promise.all(
+      Array.from({ length: totalPages - 1 }, (_, idx) =>
+        resourceApi.list({ limit: 100, page: idx + 2, ...baseParams })
+      )
+    );
+    for (const res of restResponses) {
+      if (Array.isArray(res?.data)) {
+        rows.push(...res.data);
+      }
+    }
+  }
+  return rows;
+}
+
+function normalizeBrand(b) {
+  return {
+    ...b,
+    id: String(b._id),
+    origin: b.origin || '',
+    supportContact: b.supportContact || '',
+    isActive: b.isActive !== false,
+  };
+}
+
+function normalizeCategory(c) {
+  return {
+    ...c,
+    id: String(c._id),
+    type: c.type || 'other',
+    defaultHsn: c.defaultHsn || '',
+    defaultGst: Number(c.defaultGst ?? 18),
+    trackImei: Boolean(c.trackImei),
+  };
+}
+
+function normalizeProduct(p) {
+  const brandId = String(p.brandId?._id || p.brandId || '');
+  const categoryId = String(p.categoryId?._id || p.categoryId || '');
+  return {
+    ...p,
+    id: String(p._id),
+    brandId,
+    categoryId,
+    brandNameFromPop: p.brandId?.name || '',
+    categoryNameFromPop: p.categoryId?.name || '',
+    hsn: p.hsn || '',
+    variant: p.variant || '',
+    gstRate: Number(p.gstRate ?? 18),
+    mrp: Number(p.mrp ?? 0),
+    purchasePrice: Number(p.purchasePrice ?? 0),
+    sellingPrice: Number(p.sellingPrice ?? 0),
+    reorderLevel: Number(p.reorderLevel ?? 0),
+    currentStock: Number(p.currentStock ?? 0),
+    warrantyMonths: Number(p.warrantyMonths ?? 0),
+    trackImei: Boolean(p.trackImei),
+    isActive: p.isActive !== false,
+  };
+}
+
+function normalizeCustomer(c) {
+  return {
+    ...c,
+    id: String(c._id),
+    email: c.email || '',
+    gstin: c.gstin || '',
+    address: c.address || '',
+    state: c.state || '',
+    customerType: c.customerType || 'retail',
+    openingBalance: Number(c.openingBalance ?? 0),
+    balance: Number(c.balance ?? c.openingBalance ?? 0),
+  };
+}
+
+function normalizeSupplier(s) {
+  return {
+    ...s,
+    id: String(s._id),
+    contactPerson: s.contactPerson || '',
+    email: s.email || '',
+    gstin: s.gstin || '',
+    address: s.address || '',
+    state: s.state || '',
+    paymentTerms: s.paymentTerms || '',
+    openingBalance: Number(s.openingBalance ?? 0),
+    balance: Number(s.balance ?? s.openingBalance ?? 0),
+  };
+}
+
 export function MasterDataPage() {
-  const { state, can, saveRecord, deleteRecord, requestConfirm, notify } = useERP();
+  const { state: erpState, can, requestConfirm, notify } = useERP();
   const [tab, setTab] = useState('products');
+  const [products, setProducts] = useState([]);
+  const [brands, setBrands] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({});
   const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  const brandMap = useMemo(() => new Map(state.brands.map((b) => [b.id, b.name])), [state.brands]);
-  const categoryMap = useMemo(() => new Map(state.categories.map((c) => [c.id, c])), [state.categories]);
+  const defaultState = useMemo(() => {
+    const storeStateName = erpState?.tenant?.state || 'Gujarat';
+    return INDIAN_STATES.find((s) => s.name === storeStateName) || { code: '24', name: 'Gujarat' };
+  }, [erpState?.tenant?.state]);
+
+  const loadMasterData = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [prodRows, brandRows, catRows, custRows, supRows] = await Promise.all([
+        fetchAllPages(api.products),
+        fetchAllPages(api.brands),
+        fetchAllPages(api.categories),
+        fetchAllPages(api.customers),
+        fetchAllPages(api.suppliers),
+      ]);
+      setProducts(prodRows.map(normalizeProduct));
+      setBrands(brandRows.map(normalizeBrand));
+      setCategories(catRows.map(normalizeCategory));
+      setCustomers(custRows.map(normalizeCustomer));
+      setSuppliers(supRows.map(normalizeSupplier));
+    } catch (err) {
+      setLoadError(extractApiError(err, 'Failed to load master data from database.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMasterData();
+  }, [loadMasterData]);
+
+  const brandMap = useMemo(() => new Map(brands.map((b) => [b.id, b.name])), [brands]);
+  const categoryMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
   const productsEnriched = useMemo(
     () =>
-      state.products.map((p) => ({
+      products.map((p) => ({
         ...p,
-        brandName: brandMap.get(p.brandId) || '-',
-        categoryName: categoryMap.get(p.categoryId)?.name || '-',
-        liveStock: getProductLiveStock(p, state.imeis),
+        brandName: brandMap.get(p.brandId) || p.brandNameFromPop || '-',
+        categoryName: categoryMap.get(p.categoryId)?.name || p.categoryNameFromPop || '-',
+        liveStock: p.currentStock,
       })),
-    [state.products, state.imeis, brandMap, categoryMap]
+    [products, brandMap, categoryMap]
   );
 
-  const customersEnriched = useMemo(
-    () => state.customers.map((c) => ({ ...c, balance: getCustomerBalance(c.id, state) })),
-    [state]
-  );
-
-  const suppliersEnriched = useMemo(
-    () => state.suppliers.map((s) => ({ ...s, balance: getSupplierBalance(s.id, state) })),
-    [state]
-  );
+  const productCountByBrand = useMemo(() => {
+    const counts = new Map();
+    for (const p of products) {
+      counts.set(p.brandId, (counts.get(p.brandId) || 0) + 1);
+    }
+    return counts;
+  }, [products]);
 
   const openNew = () => {
     setEditing(null);
     setFormError('');
     if (tab === 'products') {
+      const defaultCategory = categories[0];
       setForm({
         sku: '',
         name: '',
-        brandId: state.brands[0]?.id || '',
-        categoryId: state.categories[0]?.id || '',
+        brandId: brands[0]?.id || '',
+        categoryId: defaultCategory?.id || '',
         variant: '',
-        hsnCode: '8517',
-        gstRate: 18,
+        hsn: defaultCategory?.defaultHsn || '8517',
+        gstRate: defaultCategory?.defaultGst ?? 18,
         mrp: '',
         purchasePrice: '',
         sellingPrice: '',
-        trackImei: true,
+        trackImei: defaultCategory ? Boolean(defaultCategory.trackImei) : true,
         warrantyMonths: 12,
-        stockQty: 0,
+        currentStock: 0,
         reorderLevel: 2,
-        active: true,
+        isActive: true,
       });
     } else if (tab === 'brands') {
-      setForm({ name: '', origin: 'India', supportContact: '', active: true });
+      setForm({ name: '', origin: 'India', supportContact: '', isActive: true });
     } else if (tab === 'categories') {
       setForm({ name: '', type: 'accessory', defaultHsn: '8517', defaultGst: 18, trackImei: false });
     } else if (tab === 'customers') {
-      setForm({ name: '', phone: '', email: '', gstin: '', address: '', city: 'Jaipur', state: 'Rajasthan', stateCode: '08', type: 'Retail', openingBalance: 0 });
+      setForm({
+        name: '',
+        phone: '',
+        email: '',
+        gstin: '',
+        address: '',
+        state: defaultState.name,
+        stateCode: defaultState.code,
+        customerType: 'retail',
+        openingBalance: 0,
+      });
     } else if (tab === 'suppliers') {
-      setForm({ name: '', contactPerson: '', phone: '', email: '', gstin: '', address: '', city: 'Jaipur', state: 'Rajasthan', stateCode: '08', paymentTerms: '15 Days', openingBalance: 0 });
+      setForm({
+        name: '',
+        contactPerson: '',
+        phone: '',
+        email: '',
+        gstin: '',
+        address: '',
+        state: defaultState.name,
+        stateCode: defaultState.code,
+        paymentTerms: '15 Days',
+        openingBalance: 0,
+      });
     }
     setModalOpen(true);
   };
@@ -77,7 +255,16 @@ export function MasterDataPage() {
   const openEdit = (row) => {
     setEditing(row);
     setFormError('');
-    setForm({ ...row });
+    if (tab === 'customers' || tab === 'suppliers') {
+      const matched = INDIAN_STATES.find((s) => s.name === row.state);
+      setForm({
+        ...row,
+        stateCode: matched?.code || defaultState.code,
+        state: matched?.name || row.state || defaultState.name,
+      });
+    } else {
+      setForm({ ...row });
+    }
     setModalOpen(true);
   };
 
@@ -87,11 +274,19 @@ export function MasterDataPage() {
       message: `Are you sure you want to delete "${row.name}"? Existing historical transactions remain preserved.`,
       confirmLabel: 'Delete',
       variant: 'danger',
-      onConfirm: () => deleteRecord(collection, row.id, label),
+      onConfirm: async () => {
+        try {
+          await api[collection].remove(row.id);
+          notify(`${label} deleted successfully.`, 'success');
+          await loadMasterData();
+        } catch (err) {
+          notify(extractApiError(err, `Failed to delete ${label.toLowerCase()}.`), 'error');
+        }
+      },
     });
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setFormError('');
 
@@ -99,6 +294,10 @@ export function MasterDataPage() {
       setFormError('Name is required.');
       return;
     }
+
+    let resourceApi;
+    let payload;
+    let entityLabel;
 
     if (tab === 'products') {
       if (!form.brandId || !form.categoryId) {
@@ -109,25 +308,54 @@ export function MasterDataPage() {
         setFormError('Enter valid purchase and selling prices.');
         return;
       }
-      saveRecord(
-        'products',
-        {
-          ...form,
-          sku: form.sku?.trim() || `SKU-${Date.now().toString().slice(-5)}`,
-          gstRate: Number(form.gstRate) || 18,
-          mrp: Number(form.mrp) || Number(form.sellingPrice) || 0,
-          purchasePrice: Number(form.purchasePrice) || 0,
-          sellingPrice: Number(form.sellingPrice) || 0,
-          warrantyMonths: Number(form.warrantyMonths) || 0,
-          stockQty: form.trackImei ? 0 : Math.max(0, Number(form.stockQty) || 0),
-          reorderLevel: Math.max(0, Number(form.reorderLevel) || 0),
-        },
-        'Product'
-      );
+      const parsedGst =
+        form.gstRate !== '' && form.gstRate !== undefined && form.gstRate !== null
+          ? Number(form.gstRate)
+          : 18;
+      payload = {
+        brandId: form.brandId,
+        categoryId: form.categoryId,
+        sku: form.sku?.trim() || `SKU-${Date.now().toString().slice(-5)}`,
+        name: String(form.name).trim(),
+        variant: String(form.variant || '').trim(),
+        hsn: String(form.hsn || '').trim(),
+        gstRate: parsedGst,
+        mrp: Number(form.mrp) || Number(form.sellingPrice) || 0,
+        purchasePrice: Number(form.purchasePrice) || 0,
+        sellingPrice: Number(form.sellingPrice) || 0,
+        warrantyMonths: Math.max(0, parseInt(form.warrantyMonths, 10) || 0),
+        reorderLevel: Math.max(0, parseInt(form.reorderLevel, 10) || 0),
+        trackImei: Boolean(form.trackImei),
+        isActive: form.isActive !== false,
+      };
+      if (!editing) {
+        payload.currentStock = form.trackImei ? 0 : Math.max(0, parseInt(form.currentStock, 10) || 0);
+      }
+      resourceApi = api.products;
+      entityLabel = 'Product';
     } else if (tab === 'brands') {
-      saveRecord('brands', form, 'Brand');
+      payload = {
+        name: String(form.name).trim(),
+        origin: String(form.origin || '').trim(),
+        supportContact: String(form.supportContact || '').trim(),
+        isActive: form.isActive !== false,
+      };
+      resourceApi = api.brands;
+      entityLabel = 'Brand';
     } else if (tab === 'categories') {
-      saveRecord('categories', { ...form, defaultGst: Number(form.defaultGst) || 18 }, 'Category');
+      const parsedDefaultGst =
+        form.defaultGst !== '' && form.defaultGst !== undefined && form.defaultGst !== null
+          ? Number(form.defaultGst)
+          : 18;
+      payload = {
+        name: String(form.name).trim(),
+        type: form.type || 'accessory',
+        defaultHsn: String(form.defaultHsn || '').trim(),
+        defaultGst: parsedDefaultGst,
+        trackImei: Boolean(form.trackImei),
+      };
+      resourceApi = api.categories;
+      entityLabel = 'Category';
     } else if (tab === 'customers' || tab === 'suppliers') {
       if (!isValidPhone(form.phone)) {
         setFormError('Enter a valid 10-digit Indian phone number.');
@@ -138,17 +366,52 @@ export function MasterDataPage() {
         return;
       }
       const st = INDIAN_STATES.find((s) => s.code === form.stateCode);
-      const cleaned = {
-        ...form,
+      const common = {
+        name: String(form.name).trim(),
+        phone: String(form.phone || '').trim(),
+        email: String(form.email || '').trim(),
         gstin: String(form.gstin || '').trim().toUpperCase(),
-        state: st?.name || form.state,
+        address: String(form.address || '').trim(),
+        state: st?.name || form.state || '',
         openingBalance: Number(form.openingBalance) || 0,
       };
-      saveRecord(tab, cleaned, tab === 'customers' ? 'Customer' : 'Supplier');
+      if (tab === 'customers') {
+        payload = {
+          ...common,
+          customerType: form.customerType || 'retail',
+        };
+        resourceApi = api.customers;
+        entityLabel = 'Customer';
+      } else {
+        payload = {
+          ...common,
+          contactPerson: String(form.contactPerson || '').trim(),
+          paymentTerms: String(form.paymentTerms || '').trim(),
+        };
+        resourceApi = api.suppliers;
+        entityLabel = 'Supplier';
+      }
     } else {
       notify('Unknown tab', 'error');
+      return;
     }
-    setModalOpen(false);
+
+    setSaving(true);
+    try {
+      if (editing?.id) {
+        await resourceApi.update(editing.id, payload);
+        notify(`${entityLabel} updated successfully.`, 'success');
+      } else {
+        await resourceApi.create(payload);
+        notify(`${entityLabel} created successfully.`, 'success');
+      }
+      setModalOpen(false);
+      await loadMasterData();
+    } catch (err) {
+      setFormError(extractApiError(err, `Failed to save ${entityLabel.toLowerCase()}.`));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const canCreate = can('master_data', 'create');
@@ -172,7 +435,7 @@ export function MasterDataPage() {
             <Pencil className="w-3.5 h-3.5" />
           </button>
         )}
-        {canDelete && row.id !== 'cus_walkin' && (
+        {canDelete && (
           <button
             type="button"
             onClick={() => handleDelete(collection, row, label)}
@@ -187,11 +450,11 @@ export function MasterDataPage() {
   });
 
   const tabs = [
-    { key: 'products', label: 'Products & Variants', count: state.products.length },
-    { key: 'brands', label: 'Brands', count: state.brands.length },
-    { key: 'categories', label: 'Categories', count: state.categories.length },
-    { key: 'customers', label: 'Customers', count: state.customers.length },
-    { key: 'suppliers', label: 'Suppliers', count: state.suppliers.length },
+    { key: 'products', label: 'Products & Variants', count: products.length },
+    { key: 'brands', label: 'Brands', count: brands.length },
+    { key: 'categories', label: 'Categories', count: categories.length },
+    { key: 'customers', label: 'Customers', count: customers.length },
+    { key: 'suppliers', label: 'Suppliers', count: suppliers.length },
   ];
 
   const addLabels = {
@@ -211,34 +474,58 @@ export function MasterDataPage() {
         activeTab={tab}
         onTabChange={setTab}
         actions={
-          canCreate && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={openNew}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer"
+              onClick={loadMasterData}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
             >
-              <Plus className="w-4 h-4" />
-              {addLabels[tab]}
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
             </button>
-          )
+            {canCreate && (
+              <button
+                type="button"
+                onClick={openNew}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                {addLabels[tab]}
+              </button>
+            )}
+          </div>
         }
       />
+
+      {loadError && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadMasterData}
+            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {tab === 'products' && (
         <DataTable
           data={productsEnriched}
           searchPlaceholder="Search product, SKU, variant, HSN..."
-          searchKeys={['name', 'sku', 'variant', 'brandName', 'categoryName', 'hsnCode']}
+          searchKeys={['name', 'sku', 'variant', 'brandName', 'categoryName', 'hsn']}
           filters={[
             {
               key: 'categoryId',
               label: 'Category',
-              options: state.categories.map((c) => ({ value: c.id, label: c.name })),
+              options: categories.map((c) => ({ value: c.id, label: c.name })),
             },
             {
               key: 'brandId',
               label: 'Brand',
-              options: state.brands.map((b) => ({ value: b.id, label: b.name })),
+              options: brands.map((b) => ({ value: b.id, label: b.name })),
             },
             {
               key: 'trackImei',
@@ -249,13 +536,26 @@ export function MasterDataPage() {
               ],
             },
           ]}
+          emptyTitle={loading ? 'Loading products...' : 'No products found'}
+          emptyDescription={
+            loading
+              ? 'Fetching catalog SKUs from MongoDB.'
+              : 'Add a brand and category first, then create your first product SKU.'
+          }
           columns={[
             {
               key: 'name',
               label: 'Product / Variant',
               render: (r) => (
                 <div>
-                  <div className="font-medium text-slate-900">{r.name}</div>
+                  <div className="flex items-center gap-2 font-medium text-slate-900">
+                    <span>{r.name}</span>
+                    {!r.isActive && (
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-medium text-slate-500">
+                        Inactive
+                      </span>
+                    )}
+                  </div>
                   <div className="text-[11.5px] text-slate-500">
                     {r.variant || 'Standard'} · <span className="font-mono">{r.sku}</span>
                   </div>
@@ -265,11 +565,11 @@ export function MasterDataPage() {
             { key: 'brandName', label: 'Brand' },
             { key: 'categoryName', label: 'Category' },
             {
-              key: 'hsnCode',
+              key: 'hsn',
               label: 'HSN / GST',
               render: (r) => (
                 <span className="text-[12.5px] tabular-nums">
-                  <span className="font-mono text-slate-700">{r.hsnCode}</span> · {r.gstRate}%
+                  <span className="font-mono text-slate-700">{r.hsn || '-'}</span> · {r.gstRate}%
                 </span>
               ),
             },
@@ -302,24 +602,31 @@ export function MasterDataPage() {
 
       {tab === 'brands' && (
         <DataTable
-          data={state.brands}
+          data={brands}
           searchPlaceholder="Search brands..."
           searchKeys={['name', 'origin', 'supportContact']}
+          emptyTitle={loading ? 'Loading brands...' : 'No brands found'}
+          emptyDescription={loading ? 'Fetching brands from MongoDB.' : 'Add mobile or accessory brands to start building your catalog.'}
           columns={[
             { key: 'name', label: 'Brand Name', render: (r) => <span className="font-medium text-slate-900">{r.name}</span> },
-            { key: 'origin', label: 'Country' },
-            { key: 'supportContact', label: 'Service Helpline', cellClassName: 'font-mono text-[12.5px]' },
+            { key: 'origin', label: 'Country', render: (r) => r.origin || '-' },
+            {
+              key: 'supportContact',
+              label: 'Service Helpline',
+              cellClassName: 'font-mono text-[12.5px]',
+              render: (r) => r.supportContact || '-',
+            },
             {
               key: 'count',
               label: 'Products',
               align: 'right',
-              sortValue: (r) => state.products.filter((p) => p.brandId === r.id).length,
-              render: (r) => state.products.filter((p) => p.brandId === r.id).length,
+              sortValue: (r) => productCountByBrand.get(r.id) || 0,
+              render: (r) => productCountByBrand.get(r.id) || 0,
             },
             {
-              key: 'active',
+              key: 'isActive',
               label: 'Status',
-              render: (r) => <StatusText status={r.active ? 'active' : 'inactive'} />,
+              render: (r) => <StatusText status={r.isActive ? 'active' : 'inactive'} />,
             },
             actionCol('brands', 'Brand'),
           ]}
@@ -328,13 +635,24 @@ export function MasterDataPage() {
 
       {tab === 'categories' && (
         <DataTable
-          data={state.categories}
+          data={categories}
           searchPlaceholder="Search categories..."
           searchKeys={['name', 'type', 'defaultHsn']}
+          emptyTitle={loading ? 'Loading categories...' : 'No categories found'}
+          emptyDescription={loading ? 'Fetching categories from MongoDB.' : 'Add device or accessory categories with default HSN and GST rates.'}
           columns={[
             { key: 'name', label: 'Category', render: (r) => <span className="font-medium text-slate-900">{r.name}</span> },
-            { key: 'type', label: 'Type', render: (r) => <span className="capitalize">{r.type}</span> },
-            { key: 'defaultHsn', label: 'Default HSN', cellClassName: 'font-mono text-[12.5px]' },
+            {
+              key: 'type',
+              label: 'Type',
+              render: (r) => CATEGORY_TYPE_LABELS[r.type] || r.type,
+            },
+            {
+              key: 'defaultHsn',
+              label: 'Default HSN',
+              cellClassName: 'font-mono text-[12.5px]',
+              render: (r) => r.defaultHsn || '-',
+            },
             { key: 'defaultGst', label: 'Default GST', align: 'right', render: (r) => `${r.defaultGst}%` },
             { key: 'trackImei', label: 'Inventory Mode', render: (r) => (r.trackImei ? 'IMEI / Serial' : 'Quantity') },
             actionCol('categories', 'Category'),
@@ -344,19 +662,18 @@ export function MasterDataPage() {
 
       {tab === 'customers' && (
         <DataTable
-          data={customersEnriched}
-          searchPlaceholder="Search customer, phone, GSTIN, city..."
-          searchKeys={['name', 'phone', 'gstin', 'city', 'type']}
+          data={customers}
+          searchPlaceholder="Search customer, phone, GSTIN, state..."
+          searchKeys={['name', 'phone', 'gstin', 'state', 'address', 'customerType']}
           filters={[
             {
-              key: 'type',
+              key: 'customerType',
               label: 'Type',
-              options: [
-                { value: 'Retail', label: 'Retail (B2C)' },
-                { value: 'B2B', label: 'Business (B2B)' },
-              ],
+              options: Object.entries(CUSTOMER_TYPE_LABELS).map(([value, label]) => ({ value, label })),
             },
           ]}
+          emptyTitle={loading ? 'Loading customers...' : 'No customers found'}
+          emptyDescription={loading ? 'Fetching customer directory from MongoDB.' : 'Add retail, B2B, or wholesale customers.'}
           columns={[
             {
               key: 'name',
@@ -364,7 +681,11 @@ export function MasterDataPage() {
               render: (r) => (
                 <div>
                   <div className="font-medium text-slate-900">{r.name}</div>
-                  <div className="text-[11.5px] text-slate-500">{r.type} · {r.city}, {r.state}</div>
+                  <div className="text-[11.5px] text-slate-500">
+                    {CUSTOMER_TYPE_LABELS[r.customerType] || r.customerType}
+                    {r.state ? ` · ${r.state}` : ''}
+                    {r.address ? ` · ${r.address}` : ''}
+                  </div>
                 </div>
               ),
             },
@@ -380,7 +701,7 @@ export function MasterDataPage() {
               align: 'right',
               render: (r) => (
                 <span className={r.balance > 0 ? 'font-semibold text-red-700' : 'text-slate-600'}>
-                  {formatINR(r.balance)}
+                  {r.balance < 0 ? `${formatINR(Math.abs(r.balance))} CR` : formatINR(r.balance)}
                 </span>
               ),
             },
@@ -391,9 +712,11 @@ export function MasterDataPage() {
 
       {tab === 'suppliers' && (
         <DataTable
-          data={suppliersEnriched}
-          searchPlaceholder="Search supplier, contact, GSTIN, city..."
-          searchKeys={['name', 'contactPerson', 'phone', 'gstin', 'city']}
+          data={suppliers}
+          searchPlaceholder="Search supplier, contact, phone, GSTIN, state..."
+          searchKeys={['name', 'contactPerson', 'phone', 'gstin', 'state']}
+          emptyTitle={loading ? 'Loading suppliers...' : 'No suppliers found'}
+          emptyDescription={loading ? 'Fetching supplier directory from MongoDB.' : 'Add mobile distributors and OEM suppliers.'}
           columns={[
             {
               key: 'name',
@@ -401,20 +724,27 @@ export function MasterDataPage() {
               render: (r) => (
                 <div>
                   <div className="font-medium text-slate-900">{r.name}</div>
-                  <div className="text-[11.5px] text-slate-500">{r.contactPerson} · {r.city}, {r.state}</div>
+                  <div className="text-[11.5px] text-slate-500">
+                    {r.contactPerson || 'Primary Contact'}
+                    {r.state ? ` · ${r.state}` : ''}
+                  </div>
                 </div>
               ),
             },
             { key: 'phone', label: 'Phone', cellClassName: 'font-mono text-[12.5px]' },
-            { key: 'gstin', label: 'GSTIN', cellClassName: 'font-mono text-[12px]' },
-            { key: 'paymentTerms', label: 'Terms' },
+            {
+              key: 'gstin',
+              label: 'GSTIN',
+              render: (r) => <span className="font-mono text-[12px] text-slate-600">{r.gstin || 'Unregistered'}</span>,
+            },
+            { key: 'paymentTerms', label: 'Terms', render: (r) => r.paymentTerms || '-' },
             {
               key: 'balance',
               label: 'Payable',
               align: 'right',
               render: (r) => (
                 <span className={r.balance > 0 ? 'font-semibold text-amber-700' : 'text-slate-600'}>
-                  {formatINR(r.balance)}
+                  {r.balance < 0 ? `${formatINR(Math.abs(r.balance))} CR` : formatINR(r.balance)}
                 </span>
               ),
             },
@@ -426,7 +756,9 @@ export function MasterDataPage() {
       {/* Create / Edit Modal */}
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          if (!saving) setModalOpen(false);
+        }}
         title={`${editing ? 'Edit' : 'Add'} ${tab === 'products' ? 'Product' : tab.slice(0, -1).replace(/^./, (c) => c.toUpperCase())}`}
         size="md"
         footer={
@@ -434,16 +766,18 @@ export function MasterDataPage() {
             <button
               type="button"
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              disabled={saving}
+              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
             >
               Cancel
             </button>
             <button
               type="submit"
               form="master-form"
-              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              disabled={saving}
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer disabled:opacity-60"
             >
-              Save Changes
+              {saving ? 'Saving...' : 'Save Changes'}
             </button>
           </>
         }
@@ -494,38 +828,46 @@ export function MasterDataPage() {
                   onChange={(e) => setForm({ ...form, brandId: e.target.value })}
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1D4ED8]"
                 >
-                  {state.brands.map((b) => (
+                  <option value="">-- Select Brand --</option>
+                  {brands.map((b) => (
                     <option key={b.id} value={b.id}>{b.name}</option>
                   ))}
                 </select>
+                {brands.length === 0 && (
+                  <p className="mt-1 text-[11px] text-amber-700">Create a brand first in the Brands tab.</p>
+                )}
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Category *</label>
                 <select
                   value={form.categoryId || ''}
                   onChange={(e) => {
-                    const cat = state.categories.find((c) => c.id === e.target.value);
+                    const cat = categories.find((c) => c.id === e.target.value);
                     setForm({
                       ...form,
                       categoryId: e.target.value,
-                      hsnCode: cat?.defaultHsn || form.hsnCode,
+                      hsn: cat?.defaultHsn || form.hsn,
                       gstRate: cat?.defaultGst ?? form.gstRate,
-                      trackImei: cat ? cat.trackImei : form.trackImei,
+                      trackImei: cat ? Boolean(cat.trackImei) : form.trackImei,
                     });
                   }}
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-[#1D4ED8]"
                 >
-                  {state.categories.map((c) => (
+                  <option value="">-- Select Category --</option>
+                  {categories.map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
+                {categories.length === 0 && (
+                  <p className="mt-1 text-[11px] text-amber-700">Create a category first in the Categories tab.</p>
+                )}
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">HSN Code</label>
                 <input
                   type="text"
-                  value={form.hsnCode || ''}
-                  onChange={(e) => setForm({ ...form, hsnCode: e.target.value })}
+                  value={form.hsn || ''}
+                  onChange={(e) => setForm({ ...form, hsn: e.target.value })}
                   className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
                 />
               </div>
@@ -546,6 +888,7 @@ export function MasterDataPage() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={form.purchasePrice ?? ''}
                   onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })}
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
@@ -556,6 +899,7 @@ export function MasterDataPage() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={form.sellingPrice ?? ''}
                   onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })}
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
@@ -566,6 +910,7 @@ export function MasterDataPage() {
                 <input
                   type="number"
                   min="0"
+                  step="0.01"
                   value={form.mrp ?? ''}
                   onChange={(e) => setForm({ ...form, mrp: e.target.value })}
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
@@ -591,14 +936,14 @@ export function MasterDataPage() {
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
                 />
               </div>
-              {!form.trackImei && (
+              {!form.trackImei && !editing && (
                 <div>
                   <label className="block text-[12px] font-medium text-slate-700 mb-1">Opening Stock Qty</label>
                   <input
                     type="number"
                     min="0"
-                    value={form.stockQty ?? 0}
-                    onChange={(e) => setForm({ ...form, stockQty: e.target.value })}
+                    value={form.currentStock ?? 0}
+                    onChange={(e) => setForm({ ...form, currentStock: e.target.value })}
                     className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
                   />
                 </div>
@@ -615,6 +960,20 @@ export function MasterDataPage() {
                   Track individual 15-digit IMEI / serial numbers (recommended for smartphones &amp; feature phones)
                 </label>
               </div>
+              {editing && (
+                <div className="sm:col-span-2 flex items-center gap-2">
+                  <input
+                    id="productActive"
+                    type="checkbox"
+                    checked={form.isActive !== false}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                    className="rounded border-slate-300"
+                  />
+                  <label htmlFor="productActive" className="text-[13px] text-slate-700">
+                    Active SKU (available for new purchases and billing)
+                  </label>
+                </div>
+              )}
             </div>
           )}
 
@@ -647,6 +1006,16 @@ export function MasterDataPage() {
                   className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
                 />
               </div>
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  id="brandActive"
+                  type="checkbox"
+                  checked={form.isActive !== false}
+                  onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                  className="rounded border-slate-300"
+                />
+                <label htmlFor="brandActive" className="text-[13px] text-slate-700">Active brand</label>
+              </div>
             </div>
           )}
 
@@ -668,8 +1037,9 @@ export function MasterDataPage() {
                   onChange={(e) => setForm({ ...form, type: e.target.value })}
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
-                  <option value="phone">Phone</option>
-                  <option value="accessory">Accessory</option>
+                  {Object.entries(CATEGORY_TYPE_LABELS).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -754,13 +1124,13 @@ export function MasterDataPage() {
                   value={form.gstin || ''}
                   onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
                   className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
-                  placeholder="08AABCS1429B1Z5"
+                  placeholder="24AABCS1429B1Z5"
                 />
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">State (GST Supply Code)</label>
                 <select
-                  value={form.stateCode || '08'}
+                  value={form.stateCode || defaultState.code}
                   onChange={(e) => setForm({ ...form, stateCode: e.target.value })}
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
@@ -768,15 +1138,6 @@ export function MasterDataPage() {
                     <option key={s.code} value={s.code}>{s.name} ({s.code})</option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-slate-700 mb-1">City</label>
-                <input
-                  type="text"
-                  value={form.city || ''}
-                  onChange={(e) => setForm({ ...form, city: e.target.value })}
-                  className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
-                />
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Address</label>
@@ -791,12 +1152,13 @@ export function MasterDataPage() {
                 <div>
                   <label className="block text-[12px] font-medium text-slate-700 mb-1">Customer Type</label>
                   <select
-                    value={form.type || 'Retail'}
-                    onChange={(e) => setForm({ ...form, type: e.target.value })}
+                    value={form.customerType || 'retail'}
+                    onChange={(e) => setForm({ ...form, customerType: e.target.value })}
                     className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="Retail">Retail (B2C)</option>
-                    <option value="B2B">Business (B2B)</option>
+                    {Object.entries(CUSTOMER_TYPE_LABELS).map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
                   </select>
                 </div>
               ) : (
@@ -814,6 +1176,7 @@ export function MasterDataPage() {
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Opening Balance (₹)</label>
                 <input
                   type="number"
+                  step="0.01"
                   value={form.openingBalance ?? 0}
                   onChange={(e) => setForm({ ...form, openingBalance: e.target.value })}
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
