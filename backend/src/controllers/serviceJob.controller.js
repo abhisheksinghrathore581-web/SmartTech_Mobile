@@ -8,18 +8,48 @@ const { parsePagination, buildPaginationMeta } = require('../utils/pagination.ut
 const { resolveImeiInTenant } = require('../services/imei.service');
 const { recordAuditLog } = require('../services/auditLog.service');
 
+const SERVICE_JOB_POPULATE = [
+  { path: 'customerId', select: 'name phone email' },
+  {
+    path: 'imeiId',
+    select: 'imeiNumber serialNumber status purchaseItemId',
+    populate: {
+      path: 'purchaseItemId',
+      select: 'productId',
+      populate: { path: 'productId', select: 'name sku variant warrantyMonths' }
+    }
+  },
+  { path: 'assignedTo', select: 'name phone designation' }
+];
+
+function formatServiceJob(jobDoc) {
+  const job = typeof jobDoc.toObject === 'function' ? jobDoc.toObject() : jobDoc;
+  const prod = job.imeiId?.purchaseItemId?.productId;
+  const productName = prod
+    ? `${prod.name}${prod.variant ? ` (${prod.variant})` : ''}`
+    : (job.imeiId?.imeiNumber ? `IMEI ${job.imeiId.imeiNumber}` : 'Walk-in Device / Service');
+
+  return {
+    ...job,
+    customerName: job.customerId?.name || '',
+    customerPhone: job.customerId?.phone || '',
+    imeiNumber: job.imeiId?.imeiNumber || '',
+    productName,
+    assignedToName: job.assignedTo?.name || ''
+  };
+}
+
 const listServiceJobs = asyncHandler(async (req, res) => {
   const { page, limit, skip, sort } = parsePagination(req.query);
   const filter = { tenantId: req.tenantId };
   if (req.query.status) filter.status = req.query.status;
+  if (req.query.warrantyType) filter.warrantyType = req.query.warrantyType;
   if (req.query.customerId) filter.customerId = req.query.customerId;
   if (req.query.assignedTo) filter.assignedTo = req.query.assignedTo;
 
   const [items, total] = await Promise.all([
     ServiceJob.find(filter)
-      .populate('customerId', 'name phone')
-      .populate('imeiId', 'imeiNumber serialNumber status')
-      .populate('assignedTo', 'name designation')
+      .populate(SERVICE_JOB_POPULATE)
       .sort(sort)
       .skip(skip)
       .limit(limit)
@@ -29,19 +59,15 @@ const listServiceJobs = asyncHandler(async (req, res) => {
 
   return sendSuccess(res, {
     message: 'Service jobs retrieved.',
-    data: items,
+    data: items.map(formatServiceJob),
     meta: buildPaginationMeta(total, page, limit)
   });
 });
 
 const getServiceJob = asyncHandler(async (req, res) => {
   const job = await findTenantRecord(ServiceJob, req.params.id, req.tenantId, { label: 'ServiceJob' });
-  await job.populate([
-    { path: 'customerId', select: 'name phone email' },
-    { path: 'imeiId', select: 'imeiNumber serialNumber status' },
-    { path: 'assignedTo', select: 'name phone designation' }
-  ]);
-  return sendSuccess(res, { message: 'Service job retrieved.', data: job });
+  await job.populate(SERVICE_JOB_POPULATE);
+  return sendSuccess(res, { message: 'Service job retrieved.', data: formatServiceJob(job) });
 });
 
 const createServiceJob = asyncHandler(async (req, res) => {

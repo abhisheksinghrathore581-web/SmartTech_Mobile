@@ -815,5 +815,29 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(cancelSaleRes.body.data.status).toBe('cancelled');
     expect((await Product.findById(productId)).currentStock).toBe(2);
     expect((await IMEI.findById(freshImeiId)).status).toBe('in_stock');
+
+    // 12. Verify enriched ServiceJobs list, status update (sets completedAt), and delete
+    const jobsListRes = await request(app)
+      .get('/api/service-jobs')
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(jobsListRes.status).toBe(200);
+    expect(jobsListRes.body.data).toHaveLength(1);
+    const jobId = jobsListRes.body.data[0]._id;
+    expect(jobsListRes.body.data[0].productName).toContain('Galaxy S24');
+    expect(jobsListRes.body.data[0].customerName).toBe('Rahul Patel');
+    expect(jobsListRes.body.data[0].imeiNumber).toBe('351111111111111');
+
+    const updJobRes = await request(app)
+      .put(`/api/service-jobs/${jobId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'delivered', diagnosis: 'Replaced display flex', finalCost: 1200 });
+    expect(updJobRes.status).toBe(200);
+    expect(updJobRes.body.data.status).toBe('delivered');
+    expect(updJobRes.body.data.completedAt).toBeTruthy();
+
+    const delJobRes = await request(app)
+      .delete(`/api/service-jobs/${jobId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(delJobRes.status).toBe(200);
   }, 30000);
 });

@@ -10,12 +10,14 @@ const TONE_MAP = {
   // Accent / progress
   sold: 'text-[#1D4ED8]',
   repairing: 'text-[#1D4ED8]',
+  in_progress: 'text-[#1D4ED8]',
   diagnosing: 'text-[#1D4ED8]',
   received: 'text-[#1D4ED8]',
   // Warning
   partial: 'text-amber-700',
   draft: 'text-slate-600',
   waiting_parts: 'text-amber-700',
+  waiting_for_parts: 'text-amber-700',
   'waiting parts': 'text-amber-700',
   warranty_hold: 'text-amber-700',
   in_service: 'text-amber-700',
@@ -33,6 +35,8 @@ const TONE_MAP = {
 const LABEL_MAP = {
   in_stock: 'In Stock',
   warranty_hold: 'Warranty Hold',
+  waiting_for_parts: 'Waiting Parts',
+  in_progress: 'In Progress',
   returned_to_supplier: 'Returned to Supplier',
   low_stock: 'Low Stock',
   out_of_stock: 'Out of Stock',

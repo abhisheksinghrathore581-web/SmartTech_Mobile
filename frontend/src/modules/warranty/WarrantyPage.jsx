@@ -1,6 +1,7 @@
-import { useState, useMemo } from 'react';
-import { Plus, Pencil, Trash2, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, Pencil, Trash2, Search, RefreshCw } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
+import { api } from '../../services/api';
 import { formatDate, formatINR, todayISO } from '../../utils/format';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { DataTable } from '../../components/ui/DataTable';
@@ -8,82 +9,329 @@ import { StatCard } from '../../components/ui/StatCard';
 import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
 
-const JOB_STATUSES = ['Received', 'Diagnosing', 'Waiting Parts', 'Repairing', 'Ready', 'Delivered', 'Replaced', 'Cancelled'];
+const JOB_STATUS_OPTIONS = [
+  { value: 'received', label: 'Received' },
+  { value: 'diagnosing', label: 'Diagnosing' },
+  { value: 'waiting_for_parts', label: 'Waiting Parts' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'ready', label: 'Ready' },
+  { value: 'delivered', label: 'Delivered' },
+  { value: 'cancelled', label: 'Cancelled' },
+];
+
+const WARRANTY_TYPE_OPTIONS = [
+  { value: 'brand_warranty', label: 'Brand Warranty' },
+  { value: 'store_warranty', label: 'Store Warranty' },
+  { value: 'in_warranty', label: 'In Warranty' },
+  { value: 'out_of_warranty', label: 'Paid Service' },
+];
+
+const WARRANTY_TYPE_LABELS = Object.fromEntries(
+  WARRANTY_TYPE_OPTIONS.map((o) => [o.value, o.label])
+);
+
+function extractApiError(err, fallback = 'Operation failed.') {
+  if (Array.isArray(err?.errors) && err.errors.length > 0) {
+    return err.errors.map((e) => e.message).join(' ');
+  }
+  return err?.message || fallback;
+}
+
+function nextDocNumber(prefix, list, field) {
+  const regex = /(\d+)$/;
+  let max = 0;
+  for (const item of list) {
+    const val = String(item[field] || '');
+    const m = val.match(regex);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `${prefix}${String(max + 1).padStart(3, '0')}`;
+}
+
+async function fetchAllPages(resourceApi, baseParams = {}) {
+  const firstRes = await resourceApi.list({ limit: 100, page: 1, ...baseParams });
+  const rows = Array.isArray(firstRes?.data) ? [...firstRes.data] : [];
+  const totalPages = firstRes?.meta?.totalPages || 1;
+  if (totalPages > 1) {
+    const restResponses = await Promise.all(
+      Array.from({ length: totalPages - 1 }, (_, idx) =>
+        resourceApi.list({ limit: 100, page: idx + 2, ...baseParams })
+      )
+    );
+    for (const res of restResponses) {
+      if (Array.isArray(res?.data)) {
+        rows.push(...res.data);
+      }
+    }
+  }
+  return rows;
+}
+
+function normalizeServiceJob(j) {
+  const prod = j.imeiId?.purchaseItemId?.productId;
+  const fallbackName = prod
+    ? `${prod.name}${prod.variant ? ` (${prod.variant})` : ''}`
+    : j.imeiId?.imeiNumber
+      ? `IMEI ${j.imeiId.imeiNumber}`
+      : 'General Device Service';
+
+  return {
+    ...j,
+    id: String(j._id),
+    customerId: String(j.customerId?._id || j.customerId || ''),
+    customerName: j.customerName || j.customerId?.name || '-',
+    customerPhone: j.customerPhone || j.customerId?.phone || '',
+    imeiId: j.imeiId?._id ? String(j.imeiId._id) : j.imeiId ? String(j.imeiId) : '',
+    imeiNumber: j.imeiNumber || j.imeiId?.imeiNumber || '',
+    productName: j.productName || fallbackName,
+    assignedTo: j.assignedTo?._id ? String(j.assignedTo._id) : j.assignedTo ? String(j.assignedTo) : '',
+    assignedToName: j.assignedToName || j.assignedTo?.name || '',
+    expectedDateStr: j.expectedDate ? String(j.expectedDate).slice(0, 10) : '',
+    estimatedCost: Number(j.estimatedCost || 0),
+    finalCost: Number(j.finalCost || 0),
+  };
+}
+
+function normalizeImei(im) {
+  return {
+    ...im,
+    id: String(im._id),
+    imeiNumber: im.imeiNumber || '',
+    productName: im.productName || im.purchaseItemId?.productId?.name || 'Product',
+    variant: im.variant || im.purchaseItemId?.productId?.variant || '',
+    customerId: im.customerId ? String(im.customerId) : '',
+    customerName: im.customerName || '',
+  };
+}
 
 export function WarrantyPage() {
-  const { state, can, saveWarrantyJob, deleteRecord, requestConfirm, notify } = useERP();
+  const { can, requestConfirm, notify } = useERP();
+  const [jobs, setJobs] = useState([]);
+  const [imeis, setImeis] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [staffList, setStaffList] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [imeiLookup, setImeiLookup] = useState('');
-  const [lookupResult, setLookupResult] = useState(null);
   const [form, setForm] = useState({});
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const [imeiLookup, setImeiLookup] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupResult, setLookupResult] = useState(null);
+
+  const loadWarrantyData = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [jobRows, imeiRows, custRows, stfRows] = await Promise.all([
+        fetchAllPages(api.serviceJobs),
+        fetchAllPages(api.imeis),
+        fetchAllPages(api.customers),
+        fetchAllPages(api.staff, { isActive: true }).catch(() => []),
+      ]);
+
+      setJobs(jobRows.map(normalizeServiceJob));
+      setImeis(imeiRows.map(normalizeImei));
+      setCustomers(custRows.map((c) => ({ ...c, id: String(c._id) })));
+      setStaffList(stfRows.map((s) => ({ ...s, id: String(s._id) })));
+    } catch (err) {
+      setLoadError(extractApiError(err, 'Failed to load service jobs from database.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadWarrantyData();
+  }, [loadWarrantyData]);
 
   const metrics = useMemo(() => {
-    const active = state.warranties.filter((w) => !['Delivered', 'Replaced', 'Cancelled'].includes(w.status)).length;
-    const waiting = state.warranties.filter((w) => w.status === 'Waiting Parts').length;
-    const ready = state.warranties.filter((w) => w.status === 'Ready').length;
-    const completed = state.warranties.filter((w) => ['Delivered', 'Replaced'].includes(w.status)).length;
+    const active = jobs.filter((w) => !['delivered', 'cancelled'].includes(w.status)).length;
+    const waiting = jobs.filter((w) => w.status === 'waiting_for_parts').length;
+    const ready = jobs.filter((w) => w.status === 'ready').length;
+    const completed = jobs.filter((w) => w.status === 'delivered').length;
     return { active, waiting, ready, completed };
-  }, [state.warranties]);
+  }, [jobs]);
 
-  const handleLookup = (e) => {
-    e.preventDefault();
-    const q = imeiLookup.trim();
-    if (!q) return;
-    const rec = state.imeis.find((im) => im.imei === q);
-    if (!rec) {
-      setLookupResult({ notFound: true, query: q });
-      return;
-    }
+  const evaluateLookupRecord = (rec) => {
     const today = todayISO();
-    const inWarranty = rec.warrantyExpiry ? rec.warrantyExpiry >= today : false;
+    const expiryDate = rec.warrantyExpiry ? String(rec.warrantyExpiry).slice(0, 10) : '';
+    const inWarranty = expiryDate ? expiryDate >= today : false;
     setLookupResult({ rec, inWarranty });
   };
 
-  const openNewJob = (prefillImei = null) => {
+  const handleLookup = async (e) => {
+    e.preventDefault();
+    const q = imeiLookup.trim();
+    if (!q) return;
+
+    const cached = imeis.find((im) => im.imeiNumber === q);
+    if (cached) {
+      evaluateLookupRecord(cached);
+      return;
+    }
+
+    setLookupLoading(true);
+    try {
+      const res = await api.imeis.list({ search: q, limit: 20 });
+      const rows = Array.isArray(res?.data) ? res.data.map(normalizeImei) : [];
+      const exact = rows.find((im) => im.imeiNumber === q) || rows[0];
+      if (!exact) {
+        setLookupResult({ notFound: true, query: q });
+      } else {
+        evaluateLookupRecord(exact);
+      }
+    } catch (err) {
+      notify(extractApiError(err, 'IMEI lookup failed.'), 'error');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const soldSampleImei = useMemo(() => imeis.find((i) => i.status === 'sold'), [imeis]);
+
+  const openNewJob = (prefillImei = null, prefillInWarranty = true) => {
     setEditing(null);
+    setFormError('');
     setForm({
-      dateReceived: todayISO(),
+      jobNumber: nextDocNumber('JOB/26-27/', jobs, 'jobNumber'),
       expectedDate: todayISO(),
-      customerId: prefillImei?.customerId || state.customers[1]?.id || state.customers[0]?.id || '',
-      customerName: prefillImei?.customerName || '',
-      customerPhone: state.customers.find((c) => c.id === prefillImei?.customerId)?.phone || '',
-      productName: prefillImei ? `${prefillImei.productName} (${prefillImei.variant})` : '',
-      imei: prefillImei?.imei || '',
+      customerId: prefillImei?.customerId || customers[0]?.id || '',
+      imeiId: prefillImei?.id || '',
+      imeiInput: prefillImei?.imeiNumber || '',
+      productName: prefillImei
+        ? `${prefillImei.productName}${prefillImei.variant ? ` (${prefillImei.variant})` : ''}`
+        : '',
       invoiceNumber: prefillImei?.invoiceNumber || '',
-      warrantyType: 'Brand Warranty',
+      warrantyType: prefillImei
+        ? (prefillInWarranty ? 'brand_warranty' : 'out_of_warranty')
+        : 'brand_warranty',
       issue: '',
       diagnosis: '',
-      status: 'Received',
+      status: 'received',
       estimatedCost: 0,
       finalCost: 0,
-      assignedTo: state.staff[0]?.name || '',
-      notes: '',
+      assignedTo: staffList[0]?.id || '',
     });
     setModalOpen(true);
   };
 
   const openEditJob = (job) => {
     setEditing(job);
-    setForm({ ...job });
+    setFormError('');
+    setForm({
+      jobNumber: job.jobNumber,
+      customerId: job.customerId,
+      imeiId: job.imeiId || '',
+      imeiInput: job.imeiNumber || '',
+      productName: job.productName || '',
+      warrantyType: job.warrantyType || 'out_of_warranty',
+      issue: job.issue || '',
+      diagnosis: job.diagnosis || '',
+      status: job.status || 'received',
+      estimatedCost: job.estimatedCost ?? 0,
+      finalCost: job.finalCost ?? 0,
+      expectedDate: job.expectedDateStr || '',
+      assignedTo: job.assignedTo || '',
+    });
     setModalOpen(true);
   };
 
-  const handleSubmit = (e) => {
+  const handleImeiFieldChange = (rawVal) => {
+    const cleaned = rawVal.replace(/\D/g, '').slice(0, 15);
+    const matched = imeis.find((x) => x.imeiNumber === cleaned);
+    setForm((prev) => ({
+      ...prev,
+      imeiInput: cleaned,
+      imeiId: matched ? matched.id : '',
+      productName: matched
+        ? `${matched.productName}${matched.variant ? ` (${matched.variant})` : ''}`
+        : prev.productName,
+      customerId: matched?.customerId || prev.customerId,
+      invoiceNumber: matched?.invoiceNumber || '',
+    }));
+  };
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!form.productName.trim() || !form.issue.trim()) {
-      notify('Product name and reported issue are required.', 'error');
+    setFormError('');
+
+    if (!form.customerId) {
+      setFormError('Please select a customer.');
       return;
     }
-    const cust = state.customers.find((c) => c.id === form.customerId);
-    saveWarrantyJob({
-      ...form,
-      customerName: form.customerName || cust?.name || 'Walk-in Customer',
-      customerPhone: form.customerPhone || cust?.phone || '',
-      estimatedCost: Number(form.estimatedCost) || 0,
-      finalCost: Number(form.finalCost) || 0,
+    if (!String(form.jobNumber || '').trim()) {
+      setFormError('Job number is required.');
+      return;
+    }
+    if (!String(form.issue || '').trim()) {
+      setFormError('Reported issue description is required.');
+      return;
+    }
+    if (form.imeiInput && !form.imeiId) {
+      const matched = imeis.find((x) => x.imeiNumber === form.imeiInput.trim());
+      if (!matched) {
+        setFormError('Entered IMEI was not found in store inventory. Leave IMEI blank or choose a registered IMEI.');
+        return;
+      }
+      form.imeiId = matched.id;
+    }
+
+    const payload = {
+      customerId: form.customerId,
+      imeiId: form.imeiId || null,
+      assignedTo: form.assignedTo || null,
+      warrantyType: form.warrantyType || 'out_of_warranty',
+      issue: String(form.issue).trim(),
+      diagnosis: String(form.diagnosis || '').trim(),
+      status: form.status || 'received',
+      estimatedCost: Math.max(0, Number(form.estimatedCost) || 0),
+      finalCost: Math.max(0, Number(form.finalCost) || 0),
+      expectedDate: form.expectedDate ? form.expectedDate : null,
+    };
+
+    if (!editing) {
+      payload.jobNumber = String(form.jobNumber).trim().toUpperCase();
+    }
+
+    setSaving(true);
+    try {
+      if (editing?.id) {
+        await api.serviceJobs.update(editing.id, payload);
+        notify(`Service job ${editing.jobNumber} updated.`, 'success');
+      } else {
+        await api.serviceJobs.create(payload);
+        notify(`Service job ${payload.jobNumber} created.`, 'success');
+      }
+      setModalOpen(false);
+      await loadWarrantyData();
+    } catch (err) {
+      setFormError(extractApiError(err, 'Failed to save service job.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteJob = (row) => {
+    requestConfirm({
+      title: `Delete ${row.jobNumber}?`,
+      message: 'Are you sure you want to remove this service job card?',
+      confirmLabel: 'Delete',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await api.serviceJobs.remove(row.id);
+          notify(`Service job ${row.jobNumber} deleted.`, 'success');
+          await loadWarrantyData();
+        } catch (err) {
+          notify(extractApiError(err, 'Failed to delete service job.'), 'error');
+        }
+      },
     });
-    setModalOpen(false);
   };
 
   return (
@@ -92,24 +340,48 @@ export function WarrantyPage() {
         title="Warranty & Service Management"
         subtitle="Verify IMEI warranty eligibility and manage repair job cards from intake to delivery"
         actions={
-          can('warranty', 'create') && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => openNewJob()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              onClick={loadWarrantyData}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-60"
             >
-              <Plus className="w-4 h-4" />
-              New Service Job
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
             </button>
-          )
+            {can('warranty', 'create') && (
+              <button
+                type="button"
+                onClick={() => openNewJob()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                New Service Job
+              </button>
+            )}
+          </div>
         }
       />
+
+      {loadError && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadWarrantyData}
+            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
         <StatCard label="Active Service Jobs" value={String(metrics.active)} subtext="In progress / diagnostics" />
         <StatCard label="Waiting for Parts" value={String(metrics.waiting)} subtext="Pending OEM spares" />
         <StatCard label="Ready for Pickup" value={String(metrics.ready)} subtext="Notify customers" />
-        <StatCard label="Delivered / Replaced" value={String(metrics.completed)} subtext="Closed warranty claims" />
+        <StatCard label="Delivered" value={String(metrics.completed)} subtext="Closed warranty claims" />
       </div>
 
       {/* IMEI Warranty Eligibility Checker */}
@@ -128,17 +400,17 @@ export function WarrantyPage() {
           </div>
           <button
             type="submit"
-            className="px-4 h-9 text-[13px] font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer shrink-0"
+            disabled={lookupLoading}
+            className="px-4 h-9 text-[13px] font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer shrink-0 disabled:opacity-60"
           >
-            Check Warranty
+            {lookupLoading ? 'Checking...' : 'Check Warranty'}
           </button>
-          {state.imeis.find((i) => i.status === 'sold') && (
+          {soldSampleImei && (
             <button
               type="button"
               onClick={() => {
-                const sample = state.imeis.find((i) => i.status === 'sold');
-                setImeiLookup(sample.imei);
-                setLookupResult({ rec: sample, inWarranty: sample.warrantyExpiry >= todayISO() });
+                setImeiLookup(soldSampleImei.imeiNumber);
+                evaluateLookupRecord(soldSampleImei);
               }}
               className="text-[12px] text-[#1D4ED8] hover:underline cursor-pointer shrink-0"
             >
@@ -155,15 +427,15 @@ export function WarrantyPage() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-0.5">
                   <div className="font-medium text-slate-900">
-                    {lookupResult.rec.productName} ({lookupResult.rec.variant}) ·{' '}
-                    <span className="font-mono text-[12px]">{lookupResult.rec.imei}</span>
+                    {lookupResult.rec.productName} {lookupResult.rec.variant ? `(${lookupResult.rec.variant})` : ''} ·{' '}
+                    <span className="font-mono text-[12px]">{lookupResult.rec.imeiNumber}</span>
                   </div>
                   <div className="text-[12px] text-slate-600">
                     Status: <StatusText status={lookupResult.rec.status} />
                     {lookupResult.rec.invoiceNumber && (
                       <>
                         {' · '}Invoice: <span className="font-mono">{lookupResult.rec.invoiceNumber}</span> · Customer:{' '}
-                        {lookupResult.rec.customerName} · Sold: {formatDate(lookupResult.rec.soldDate)}
+                        {lookupResult.rec.customerName} · Sold: {formatDate(lookupResult.rec.saleDate)}
                       </>
                     )}
                     {lookupResult.rec.warrantyExpiry && (
@@ -176,10 +448,10 @@ export function WarrantyPage() {
                     )}
                   </div>
                 </div>
-                {lookupResult.rec.status === 'sold' && can('warranty', 'create') && (
+                {can('warranty', 'create') && (
                   <button
                     type="button"
-                    onClick={() => openNewJob(lookupResult.rec)}
+                    onClick={() => openNewJob(lookupResult.rec, lookupResult.inWarranty)}
                     className="px-3 py-1.5 text-[12.5px] font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer shrink-0"
                   >
                     Create Service Job
@@ -193,23 +465,25 @@ export function WarrantyPage() {
 
       {/* Service Jobs Table */}
       <DataTable
-        data={state.warranties}
+        data={jobs}
         searchPlaceholder="Search job number, customer, IMEI, issue..."
-        searchKeys={['jobNumber', 'customerName', 'customerPhone', 'productName', 'imei', 'invoiceNumber', 'issue']}
+        searchKeys={['jobNumber', 'customerName', 'customerPhone', 'productName', 'imeiNumber', 'issue', 'assignedToName']}
+        emptyTitle={loading ? 'Loading service jobs...' : 'No service job cards yet'}
+        emptyDescription={
+          loading
+            ? 'Fetching warranty & repair jobs from MongoDB.'
+            : 'Click "+ New Service Job" or look up an IMEI above to create a job card.'
+        }
         filters={[
           {
             key: 'status',
             label: 'Status',
-            options: JOB_STATUSES.map((s) => ({ value: s, label: s })),
+            options: JOB_STATUS_OPTIONS,
           },
           {
             key: 'warrantyType',
             label: 'Type',
-            options: [
-              { value: 'Brand Warranty', label: 'Brand Warranty' },
-              { value: 'Store Warranty', label: 'Store Warranty' },
-              { value: 'Paid Service', label: 'Paid Service' },
-            ],
+            options: WARRANTY_TYPE_OPTIONS,
           },
         ]}
         columns={[
@@ -219,7 +493,7 @@ export function WarrantyPage() {
             render: (r) => (
               <div>
                 <div className="font-mono text-[12.5px] font-medium text-[#1D4ED8]">{r.jobNumber}</div>
-                <div className="text-[11px] text-slate-500">{formatDate(r.dateReceived)}</div>
+                <div className="text-[11px] text-slate-500">{formatDate(r.createdAt)}</div>
               </div>
             ),
           },
@@ -239,15 +513,26 @@ export function WarrantyPage() {
             render: (r) => (
               <div>
                 <div className="text-slate-900 truncate max-w-[200px]">{r.productName}</div>
-                {r.imei && <div className="text-[11px] font-mono text-slate-500">{r.imei}</div>}
+                {r.imeiNumber && <div className="text-[11px] font-mono text-slate-500">{r.imeiNumber}</div>}
               </div>
             ),
           },
-          { key: 'warrantyType', label: 'Type' },
+          {
+            key: 'warrantyType',
+            label: 'Type',
+            render: (r) => WARRANTY_TYPE_LABELS[r.warrantyType] || r.warrantyType,
+          },
           {
             key: 'issue',
             label: 'Issue',
-            render: (r) => <span className="text-[12.5px] text-slate-600 line-clamp-2 max-w-[220px]">{r.issue}</span>,
+            render: (r) => (
+              <div>
+                <div className="text-[12.5px] text-slate-600 line-clamp-2 max-w-[220px]">{r.issue}</div>
+                {r.assignedToName && (
+                  <div className="text-[11px] text-slate-400">Tech: {r.assignedToName}</div>
+                )}
+              </div>
+            ),
           },
           {
             key: 'estimatedCost',
@@ -280,15 +565,7 @@ export function WarrantyPage() {
                 {can('warranty', 'delete') && (
                   <button
                     type="button"
-                    onClick={() =>
-                      requestConfirm({
-                        title: `Delete ${r.jobNumber}?`,
-                        message: 'Are you sure you want to remove this service job card?',
-                        confirmLabel: 'Delete',
-                        variant: 'danger',
-                        onConfirm: () => deleteRecord('warranties', r.id, 'Service Job'),
-                      })
-                    }
+                    onClick={() => handleDeleteJob(r)}
                     className="p-1.5 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                     title="Delete"
                   >
@@ -304,108 +581,151 @@ export function WarrantyPage() {
       {/* Service Job Modal */}
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          if (!saving) setModalOpen(false);
+        }}
         title={editing ? `Update Service Job · ${editing.jobNumber}` : 'Log Warranty / Repair Job'}
         size="md"
         footer={
           <>
-            <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              disabled={saving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
               Cancel
             </button>
-            <button type="submit" form="war-form" className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer">
-              Save Job Card
+            <button
+              type="submit"
+              form="war-form"
+              disabled={saving}
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              {saving ? 'Saving...' : 'Save Job Card'}
             </button>
           </>
         }
       >
         <form id="war-form" onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          {formError && (
+            <div className="sm:col-span-2 text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {formError}
+            </div>
+          )}
           <div>
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">Customer</label>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Job Card No. *</label>
+            <input
+              type="text"
+              required
+              disabled={Boolean(editing)}
+              value={form.jobNumber || ''}
+              onChange={(e) => setForm({ ...form, jobNumber: e.target.value.toUpperCase() })}
+              className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Customer *</label>
             <select
               value={form.customerId || ''}
-              onChange={(e) => {
-                const c = state.customers.find((x) => x.id === e.target.value);
-                setForm({
-                  ...form,
-                  customerId: e.target.value,
-                  customerName: c?.name || '',
-                  customerPhone: c?.phone || '',
-                });
-              }}
+              onChange={(e) => setForm({ ...form, customerId: e.target.value })}
               className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
-              {state.customers.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
+              <option value="">-- Select Customer --</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>{c.name} ({c.phone})</option>
+              ))}
+            </select>
+            {customers.length === 0 && (
+              <p className="mt-1 text-[11px] text-amber-700">Create a customer first in Master Data.</p>
+            )}
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Registered IMEI (Optional)</label>
+            <select
+              value={form.imeiId || ''}
+              onChange={(e) => {
+                const chosen = imeis.find((x) => x.id === e.target.value);
+                setForm({
+                  ...form,
+                  imeiId: e.target.value,
+                  imeiInput: chosen?.imeiNumber || '',
+                  productName: chosen
+                    ? `${chosen.productName}${chosen.variant ? ` (${chosen.variant})` : ''}`
+                    : '',
+                  customerId: chosen?.customerId || form.customerId,
+                });
+              }}
+              className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">-- No IMEI / Walk-in Repair --</option>
+              {imeis.map((im) => (
+                <option key={im.id} value={im.id}>
+                  {im.imeiNumber} · {im.productName}
+                </option>
               ))}
             </select>
           </div>
           <div>
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">IMEI / Serial</label>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Or Type 15-Digit IMEI</label>
             <input
               type="text"
-              value={form.imei || ''}
-              onChange={(e) => {
-                const imVal = e.target.value.replace(/\D/g, '').slice(0, 15);
-                const found = state.imeis.find((x) => x.imei === imVal);
-                setForm({
-                  ...form,
-                  imei: imVal,
-                  productName: found ? `${found.productName} (${found.variant})` : form.productName,
-                  invoiceNumber: found?.invoiceNumber || form.invoiceNumber,
-                });
-              }}
+              value={form.imeiInput || ''}
+              onChange={(e) => handleImeiFieldChange(e.target.value)}
               placeholder="15-digit IMEI"
               className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
             />
           </div>
-          <div className="sm:col-span-2">
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">Device / Product Name *</label>
-            <input
-              type="text"
-              required
-              value={form.productName || ''}
-              onChange={(e) => setForm({ ...form, productName: e.target.value })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
-            />
-          </div>
+          {form.productName && (
+            <div className="sm:col-span-2 text-[12px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+              Linked Device: <strong className="text-slate-900">{form.productName}</strong>
+              {form.invoiceNumber ? ` · Invoice ${form.invoiceNumber}` : ''}
+            </div>
+          )}
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Warranty Type</label>
             <select
-              value={form.warrantyType || 'Brand Warranty'}
+              value={form.warrantyType || 'brand_warranty'}
               onChange={(e) => setForm({ ...form, warrantyType: e.target.value })}
               className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
-              <option>Brand Warranty</option>
-              <option>Store Warranty</option>
-              <option>Paid Service</option>
+              {WARRANTY_TYPE_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
             </select>
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Job Status</label>
             <select
-              value={form.status || 'Received'}
+              value={form.status || 'received'}
               onChange={(e) => setForm({ ...form, status: e.target.value })}
               className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
-              {JOB_STATUSES.map((s) => (
-                <option key={s} value={s}>{s}</option>
+              {JOB_STATUS_OPTIONS.map((s) => (
+                <option key={s.value} value={s.value}>{s.label}</option>
               ))}
             </select>
           </div>
           <div>
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">Date Received</label>
-            <input
-              type="date"
-              value={form.dateReceived || todayISO()}
-              onChange={(e) => setForm({ ...form, dateReceived: e.target.value })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
-            />
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Assigned Technician</label>
+            <select
+              value={form.assignedTo || ''}
+              onChange={(e) => setForm({ ...form, assignedTo: e.target.value })}
+              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">-- Unassigned --</option>
+              {staffList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}{s.designation ? ` (${s.designation})` : ''}
+                </option>
+              ))}
+            </select>
           </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Expected Delivery</label>
             <input
               type="date"
-              value={form.expectedDate || todayISO()}
+              value={form.expectedDate || ''}
               onChange={(e) => setForm({ ...form, expectedDate: e.target.value })}
               className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
             />
@@ -434,6 +754,7 @@ export function WarrantyPage() {
             <input
               type="number"
               min="0"
+              step="0.01"
               value={form.estimatedCost ?? 0}
               onChange={(e) => setForm({ ...form, estimatedCost: e.target.value })}
               className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
@@ -444,6 +765,7 @@ export function WarrantyPage() {
             <input
               type="number"
               min="0"
+              step="0.01"
               value={form.finalCost ?? 0}
               onChange={(e) => setForm({ ...form, finalCost: e.target.value })}
               className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"

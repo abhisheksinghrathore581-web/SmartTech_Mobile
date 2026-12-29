@@ -188,6 +188,7 @@ async function listImeis(tenantId, query = {}) {
       supplierName: purchase?.supplierId?.name || '',
       invoiceNumber: sale?.invoiceNumber || '',
       saleDate: sale?.invoiceDate || null,
+      customerId: sale?.customerId?._id ? String(sale.customerId._id) : '',
       customerName: sale?.customerId?.name || '',
       warrantyExpiry
     };
