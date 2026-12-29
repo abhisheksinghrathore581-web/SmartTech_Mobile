@@ -2,6 +2,7 @@ const Purchase = require('../models/purchase.model');
 const PurchaseItem = require('../models/purchaseItem.model');
 const PurchaseReturn = require('../models/purchaseReturn.model');
 const PurchaseReturnItem = require('../models/purchaseReturnItem.model');
+const PaymentAllocation = require('../models/paymentAllocation.model');
 const Supplier = require('../models/supplier.model');
 const Product = require('../models/product.model');
 const IMEI = require('../models/imei.model');
@@ -12,6 +13,10 @@ const { parsePagination, buildPaginationMeta } = require('../utils/pagination.ut
 const { registerImeisForPurchaseItem, resolveImeiInTenant } = require('./imei.service');
 const { recordStockMovement } = require('./inventory.service');
 const { recordAuditLog } = require('./auditLog.service');
+
+function round2(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
 
 function computeLineAmounts(item) {
   const quantity = Number(item.quantity);
@@ -27,6 +32,179 @@ function computeLineAmounts(item) {
   return { quantity, unitPrice, discount, gstRate, taxableAmount, taxAmount, totalAmount };
 }
 
+async function preparePurchaseItems(tenantId, items, session = null) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new ApiError(400, 'Purchase must include at least one item.');
+  }
+
+  let subtotal = 0;
+  let totalTax = 0;
+  const preparedItems = [];
+
+  for (const rawItem of items) {
+    const product = await findTenantRecord(Product, rawItem.productId, tenantId, {
+      label: 'Product',
+      session
+    });
+
+    const gstRate = rawItem.gstRate !== undefined ? rawItem.gstRate : product.gstRate;
+    const calc = computeLineAmounts({ ...rawItem, gstRate });
+    subtotal += calc.taxableAmount;
+    totalTax += calc.taxAmount;
+
+    preparedItems.push({
+      product,
+      calc,
+      imeis: rawItem.imeis || []
+    });
+  }
+
+  return {
+    preparedItems,
+    subtotal: Number(subtotal.toFixed(2)),
+    totalTax: Number(totalTax.toFixed(2))
+  };
+}
+
+async function persistPurchaseItems({ tenantId, userId, purchase, preparedItems, status, session }) {
+  const createdItems = [];
+
+  for (const entry of preparedItems) {
+    const [purchaseItem] = await PurchaseItem.create(
+      [
+        {
+          purchaseId: purchase._id,
+          productId: entry.product._id,
+          quantity: entry.calc.quantity,
+          unitPrice: entry.calc.unitPrice,
+          discount: entry.calc.discount,
+          gstRate: entry.calc.gstRate,
+          taxableAmount: entry.calc.taxableAmount,
+          taxAmount: entry.calc.taxAmount,
+          totalAmount: entry.calc.totalAmount
+        }
+      ],
+      { session }
+    );
+
+    let registeredImeis = [];
+    if (status === 'received') {
+      if (entry.product.trackImei) {
+        registeredImeis = await registerImeisForPurchaseItem({
+          tenantId,
+          purchaseItem,
+          product: entry.product,
+          imeis: entry.imeis,
+          session
+        });
+      }
+
+      const updatedStock = entry.product.currentStock + entry.calc.quantity;
+      entry.product.currentStock = updatedStock;
+      await entry.product.save({ session });
+
+      if (entry.product.trackImei && registeredImeis.length > 0) {
+        let runningBalance = updatedStock - registeredImeis.length;
+        for (const imeiDoc of registeredImeis) {
+          runningBalance += 1;
+          await recordStockMovement({
+            tenantId,
+            productId: entry.product._id,
+            imeiId: imeiDoc._id,
+            userId,
+            referenceType: 'Purchase',
+            referenceId: purchase._id,
+            movementType: 'purchase_in',
+            quantityIn: 1,
+            quantityOut: 0,
+            balanceAfter: runningBalance,
+            movementDate: purchase.purchaseDate,
+            session
+          });
+        }
+      } else {
+        await recordStockMovement({
+          tenantId,
+          productId: entry.product._id,
+          imeiId: null,
+          userId,
+          referenceType: 'Purchase',
+          referenceId: purchase._id,
+          movementType: 'purchase_in',
+          quantityIn: entry.calc.quantity,
+          quantityOut: 0,
+          balanceAfter: updatedStock,
+          movementDate: purchase.purchaseDate,
+          session
+        });
+      }
+    }
+
+    createdItems.push({
+      ...purchaseItem.toObject(),
+      imeis: registeredImeis
+    });
+  }
+
+  return createdItems;
+}
+
+async function computePurchaseFinancialMaps(tenantId, purchaseIds) {
+  if (!purchaseIds.length) {
+    return { returnedByPoId: new Map(), paidByPoId: new Map() };
+  }
+
+  const [purchaseReturns, purchaseAllocations] = await Promise.all([
+    PurchaseReturn.find({
+      tenantId,
+      purchaseId: { $in: purchaseIds },
+      status: { $ne: 'cancelled' }
+    }).lean(),
+    PaymentAllocation.find({
+      invoiceType: 'Purchase',
+      invoiceId: { $in: purchaseIds }
+    }).lean()
+  ]);
+
+  const returnedByPoId = new Map();
+  for (const pr of purchaseReturns) {
+    const key = String(pr.purchaseId);
+    returnedByPoId.set(key, round2((returnedByPoId.get(key) || 0) + pr.grandTotal));
+  }
+
+  const paidByPoId = new Map();
+  for (const alloc of purchaseAllocations) {
+    const key = String(alloc.invoiceId);
+    paidByPoId.set(key, round2((paidByPoId.get(key) || 0) + alloc.allocatedAmount));
+  }
+
+  return { returnedByPoId, paidByPoId };
+}
+
+function attachPurchaseSummary(po, returnedAmount, paidAmount) {
+  const isInactive = ['cancelled', 'draft'].includes(po.status);
+  const netPayable = Math.max(0, round2((po.grandTotal || 0) - returnedAmount));
+  const balanceAmount = isInactive ? 0 : Math.max(0, round2(netPayable - paidAmount));
+  let paymentStatus = 'unpaid';
+  if (!isInactive) {
+    if (balanceAmount <= 0) {
+      paymentStatus = 'paid';
+    } else if (paidAmount > 0) {
+      paymentStatus = 'partial';
+    }
+  }
+
+  return {
+    ...po,
+    supplierName: po.supplierId?.name || '',
+    supplierState: po.supplierId?.state || '',
+    returnedAmount: round2(returnedAmount),
+    paidAmount: round2(paidAmount),
+    balanceAmount,
+    paymentStatus
+  };
+}
+
 async function createPurchase(tenantId, userId, data) {
   return runInTransaction(async (session) => {
     const supplier = await findTenantRecord(Supplier, data.supplierId, tenantId, {
@@ -34,40 +212,13 @@ async function createPurchase(tenantId, userId, data) {
       session
     });
 
-    if (!Array.isArray(data.items) || data.items.length === 0) {
-      throw new ApiError(400, 'Purchase must include at least one item.');
-    }
-
     const status = data.status || 'received';
     if (status === 'returned' || status === 'partially_returned') {
       throw new ApiError(400, 'New purchase cannot be created in a returned status.');
     }
 
-    let subtotal = 0;
-    let totalTax = 0;
-    const preparedItems = [];
-
-    for (const rawItem of data.items) {
-      const product = await findTenantRecord(Product, rawItem.productId, tenantId, {
-        label: 'Product',
-        session
-      });
-
-      const gstRate = rawItem.gstRate !== undefined ? rawItem.gstRate : product.gstRate;
-      const calc = computeLineAmounts({ ...rawItem, gstRate });
-      subtotal += calc.taxableAmount;
-      totalTax += calc.taxAmount;
-
-      preparedItems.push({
-        product,
-        calc,
-        imeis: rawItem.imeis || []
-      });
-    }
-
+    const { preparedItems, subtotal, totalTax } = await preparePurchaseItems(tenantId, data.items, session);
     const headerDiscount = Number(data.discount || 0);
-    subtotal = Number(subtotal.toFixed(2));
-    totalTax = Number(totalTax.toFixed(2));
     const grandTotal = Math.max(0, Number((subtotal + totalTax - headerDiscount).toFixed(2)));
 
     const [purchase] = await Purchase.create(
@@ -88,90 +239,21 @@ async function createPurchase(tenantId, userId, data) {
       { session }
     );
 
-    const createdItems = [];
-    for (const entry of preparedItems) {
-      const [purchaseItem] = await PurchaseItem.create(
-        [
-          {
-            purchaseId: purchase._id,
-            productId: entry.product._id,
-            quantity: entry.calc.quantity,
-            unitPrice: entry.calc.unitPrice,
-            discount: entry.calc.discount,
-            gstRate: entry.calc.gstRate,
-            taxableAmount: entry.calc.taxableAmount,
-            taxAmount: entry.calc.taxAmount,
-            totalAmount: entry.calc.totalAmount
-          }
-        ],
-        { session }
-      );
-
-      let registeredImeis = [];
-      if (status === 'received') {
-        if (entry.product.trackImei) {
-          registeredImeis = await registerImeisForPurchaseItem({
-            tenantId,
-            purchaseItem,
-            product: entry.product,
-            imeis: entry.imeis,
-            session
-          });
-        }
-
-        const updatedStock = entry.product.currentStock + entry.calc.quantity;
-        entry.product.currentStock = updatedStock;
-        await entry.product.save({ session });
-
-        if (entry.product.trackImei && registeredImeis.length > 0) {
-          let runningBalance = updatedStock - registeredImeis.length;
-          for (const imeiDoc of registeredImeis) {
-            runningBalance += 1;
-            await recordStockMovement({
-              tenantId,
-              productId: entry.product._id,
-              imeiId: imeiDoc._id,
-              userId,
-              referenceType: 'Purchase',
-              referenceId: purchase._id,
-              movementType: 'purchase_in',
-              quantityIn: 1,
-              quantityOut: 0,
-              balanceAfter: runningBalance,
-              movementDate: purchase.purchaseDate,
-              session
-            });
-          }
-        } else {
-          await recordStockMovement({
-            tenantId,
-            productId: entry.product._id,
-            imeiId: null,
-            userId,
-            referenceType: 'Purchase',
-            referenceId: purchase._id,
-            movementType: 'purchase_in',
-            quantityIn: entry.calc.quantity,
-            quantityOut: 0,
-            balanceAfter: updatedStock,
-            movementDate: purchase.purchaseDate,
-            session
-          });
-        }
-      }
-
-      createdItems.push({
-        ...purchaseItem.toObject(),
-        imeis: registeredImeis
-      });
-    }
+    const createdItems = await persistPurchaseItems({
+      tenantId,
+      userId,
+      purchase,
+      preparedItems,
+      status,
+      session
+    });
 
     await recordAuditLog({
       tenantId,
       userId,
       action: 'CREATE',
       module: 'purchase',
-      description: `Created purchase ${purchase.purchaseNumber} (Total: ${purchase.grandTotal})`,
+      description: `Created purchase ${purchase.purchaseNumber} (Total: ${purchase.grandTotal}, Status: ${purchase.status})`,
       session
     });
 
@@ -179,6 +261,254 @@ async function createPurchase(tenantId, userId, data) {
       ...purchase.toObject(),
       items: createdItems
     };
+  });
+}
+
+async function updatePurchase(tenantId, userId, purchaseId, data) {
+  return runInTransaction(async (session) => {
+    const purchase = await findTenantRecord(Purchase, purchaseId, tenantId, {
+      label: 'Purchase',
+      session
+    });
+
+    if (purchase.status !== 'draft') {
+      throw new ApiError(400, 'Only draft purchases can be edited.');
+    }
+
+    const nextStatus = data.status || purchase.status;
+    if (!['draft', 'received'].includes(nextStatus)) {
+      throw new ApiError(400, 'Draft purchase status can only be set to draft or received.');
+    }
+
+    if (data.supplierId) {
+      await findTenantRecord(Supplier, data.supplierId, tenantId, { label: 'Supplier', session });
+      purchase.supplierId = data.supplierId;
+    }
+    if (data.purchaseNumber !== undefined) purchase.purchaseNumber = data.purchaseNumber;
+    if (data.supplierInvoiceNumber !== undefined) purchase.supplierInvoiceNumber = data.supplierInvoiceNumber;
+    if (data.purchaseDate !== undefined) purchase.purchaseDate = data.purchaseDate;
+
+    let createdItems = [];
+    if (Array.isArray(data.items)) {
+      const { preparedItems, subtotal, totalTax } = await preparePurchaseItems(tenantId, data.items, session);
+      const headerDiscount = data.discount !== undefined ? Number(data.discount) : purchase.discount;
+      purchase.subtotal = subtotal;
+      purchase.discount = headerDiscount;
+      purchase.taxAmount = totalTax;
+      purchase.grandTotal = Math.max(0, Number((subtotal + totalTax - headerDiscount).toFixed(2)));
+      purchase.status = nextStatus;
+      await purchase.save({ session });
+
+      await PurchaseItem.deleteMany({ purchaseId: purchase._id }).session(session || null);
+      createdItems = await persistPurchaseItems({
+        tenantId,
+        userId,
+        purchase,
+        preparedItems,
+        status: nextStatus,
+        session
+      });
+    } else {
+      const existingItems = await PurchaseItem.find({ purchaseId: purchase._id }).session(session || null);
+      if (data.discount !== undefined) {
+        const headerDiscount = Number(data.discount);
+        purchase.discount = headerDiscount;
+        purchase.grandTotal = Math.max(0, Number((purchase.subtotal + purchase.taxAmount - headerDiscount).toFixed(2)));
+      }
+      purchase.status = nextStatus;
+      await purchase.save({ session });
+
+      if (nextStatus === 'received') {
+        const imeisByProduct = data.imeisByProduct || {};
+        for (const item of existingItems) {
+          const product = await findTenantRecord(Product, item.productId, tenantId, { label: 'Product', session });
+          let registeredImeis = [];
+          if (product.trackImei) {
+            registeredImeis = await registerImeisForPurchaseItem({
+              tenantId,
+              purchaseItem: item,
+              product,
+              imeis: imeisByProduct[String(item.productId)] || [],
+              session
+            });
+          }
+          const updatedStock = product.currentStock + item.quantity;
+          product.currentStock = updatedStock;
+          await product.save({ session });
+
+          if (product.trackImei && registeredImeis.length > 0) {
+            let runningBalance = updatedStock - registeredImeis.length;
+            for (const imeiDoc of registeredImeis) {
+              runningBalance += 1;
+              await recordStockMovement({
+                tenantId,
+                productId: product._id,
+                imeiId: imeiDoc._id,
+                userId,
+                referenceType: 'Purchase',
+                referenceId: purchase._id,
+                movementType: 'purchase_in',
+                quantityIn: 1,
+                quantityOut: 0,
+                balanceAfter: runningBalance,
+                movementDate: purchase.purchaseDate,
+                session
+              });
+            }
+          } else {
+            await recordStockMovement({
+              tenantId,
+              productId: product._id,
+              imeiId: null,
+              userId,
+              referenceType: 'Purchase',
+              referenceId: purchase._id,
+              movementType: 'purchase_in',
+              quantityIn: item.quantity,
+              quantityOut: 0,
+              balanceAfter: updatedStock,
+              movementDate: purchase.purchaseDate,
+              session
+            });
+          }
+          createdItems.push({ ...item.toObject(), imeis: registeredImeis });
+        }
+      } else {
+        createdItems = existingItems.map((it) => ({ ...it.toObject(), imeis: [] }));
+      }
+    }
+
+    await recordAuditLog({
+      tenantId,
+      userId,
+      action: 'UPDATE',
+      module: 'purchase',
+      description: `Updated purchase ${purchase.purchaseNumber} (Status: ${purchase.status})`,
+      session
+    });
+
+    return {
+      ...purchase.toObject(),
+      items: createdItems
+    };
+  });
+}
+
+async function cancelPurchase(tenantId, userId, purchaseId) {
+  return runInTransaction(async (session) => {
+    const purchase = await findTenantRecord(Purchase, purchaseId, tenantId, {
+      label: 'Purchase',
+      session
+    });
+
+    if (purchase.status === 'cancelled') {
+      throw new ApiError(400, 'Purchase is already cancelled.');
+    }
+
+    if (['partially_returned', 'returned'].includes(purchase.status)) {
+      throw new ApiError(409, 'Cannot cancel a purchase that has purchase returns.');
+    }
+
+    const [returnCount, allocationCount] = await Promise.all([
+      PurchaseReturn.countDocuments({
+        tenantId,
+        purchaseId: purchase._id,
+        status: { $ne: 'cancelled' }
+      }).session(session || null),
+      PaymentAllocation.countDocuments({
+        invoiceType: 'Purchase',
+        invoiceId: purchase._id
+      }).session(session || null)
+    ]);
+
+    if (returnCount > 0 || allocationCount > 0) {
+      throw new ApiError(409, 'Cannot cancel a purchase with existing returns or allocated payments.');
+    }
+
+    if (purchase.status === 'received') {
+      const items = await PurchaseItem.find({ purchaseId: purchase._id }).session(session || null);
+      for (const item of items) {
+        const product = await findTenantRecord(Product, item.productId, tenantId, {
+          label: 'Product',
+          session
+        });
+
+        const imeis = await IMEI.find({ purchaseItemId: item._id }).session(session || null);
+        if (product.trackImei) {
+          const nonStock = imeis.find((im) => im.status !== 'in_stock');
+          if (nonStock) {
+            throw new ApiError(
+              409,
+              `Cannot cancel purchase because IMEI ${nonStock.imeiNumber} is currently "${nonStock.status}".`
+            );
+          }
+        }
+
+        if (product.currentStock < item.quantity) {
+          throw new ApiError(
+            409,
+            `Insufficient stock for "${product.name}" to cancel this purchase. Available: ${product.currentStock}.`
+          );
+        }
+
+        const nextStock = product.currentStock - item.quantity;
+        product.currentStock = nextStock;
+        await product.save({ session });
+
+        if (imeis.length > 0) {
+          let runningBalance = nextStock + imeis.length;
+          for (const imeiDoc of imeis) {
+            imeiDoc.status = 'returned_to_supplier';
+            await imeiDoc.save({ session });
+
+            runningBalance -= 1;
+            await recordStockMovement({
+              tenantId,
+              productId: product._id,
+              imeiId: imeiDoc._id,
+              userId,
+              referenceType: 'Purchase',
+              referenceId: purchase._id,
+              movementType: 'adjustment_out',
+              quantityIn: 0,
+              quantityOut: 1,
+              balanceAfter: runningBalance,
+              movementDate: new Date(),
+              session
+            });
+          }
+        } else {
+          await recordStockMovement({
+            tenantId,
+            productId: product._id,
+            imeiId: null,
+            userId,
+            referenceType: 'Purchase',
+            referenceId: purchase._id,
+            movementType: 'adjustment_out',
+            quantityIn: 0,
+            quantityOut: item.quantity,
+            balanceAfter: nextStock,
+            movementDate: new Date(),
+            session
+          });
+        }
+      }
+    }
+
+    purchase.status = 'cancelled';
+    await purchase.save({ session });
+
+    await recordAuditLog({
+      tenantId,
+      userId,
+      action: 'CANCEL',
+      module: 'purchase',
+      description: `Cancelled purchase ${purchase.purchaseNumber}`,
+      session
+    });
+
+    return purchase.toObject();
   });
 }
 
@@ -190,7 +520,7 @@ async function listPurchases(tenantId, query = {}) {
 
   const [items, total] = await Promise.all([
     Purchase.find(filter)
-      .populate('supplierId', 'name phone')
+      .populate('supplierId', 'name phone state gstin')
       .sort(sort)
       .skip(skip)
       .limit(limit)
@@ -198,19 +528,51 @@ async function listPurchases(tenantId, query = {}) {
     Purchase.countDocuments(filter)
   ]);
 
-  return { items, meta: buildPaginationMeta(total, page, limit) };
+  const { returnedByPoId, paidByPoId } = await computePurchaseFinancialMaps(
+    tenantId,
+    items.map((po) => po._id)
+  );
+
+  const enrichedItems = items.map((po) =>
+    attachPurchaseSummary(
+      po,
+      returnedByPoId.get(String(po._id)) || 0,
+      paidByPoId.get(String(po._id)) || 0
+    )
+  );
+
+  return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
 
 async function getPurchaseById(tenantId, purchaseId) {
   const purchase = await findTenantRecord(Purchase, purchaseId, tenantId, { label: 'Purchase' });
-  await purchase.populate('supplierId', 'name phone gstin');
+  await purchase.populate('supplierId', 'name phone state gstin');
 
   const items = await PurchaseItem.find({ purchaseId: purchase._id })
-    .populate('productId', 'name sku variant trackImei')
+    .populate('productId', 'name sku variant hsn trackImei')
     .lean();
 
   const itemIds = items.map((i) => i._id);
-  const imeis = await IMEI.find({ purchaseItemId: { $in: itemIds } }).lean();
+  const [imeis, priorReturnIds, financialMaps] = await Promise.all([
+    IMEI.find({ purchaseItemId: { $in: itemIds } }).lean(),
+    PurchaseReturn.find({
+      tenantId,
+      purchaseId: purchase._id,
+      status: { $ne: 'cancelled' }
+    }).distinct('_id'),
+    computePurchaseFinancialMaps(tenantId, [purchase._id])
+  ]);
+
+  const priorReturnItems = priorReturnIds.length > 0
+    ? await PurchaseReturnItem.find({ purchaseReturnId: { $in: priorReturnIds } }).lean()
+    : [];
+
+  const returnedQtyByItemId = new Map();
+  for (const rItem of priorReturnItems) {
+    const key = String(rItem.purchaseItemId);
+    returnedQtyByItemId.set(key, (returnedQtyByItemId.get(key) || 0) + rItem.quantity);
+  }
+
   const imeiByItem = new Map();
   for (const imei of imeis) {
     const key = String(imei.purchaseItemId);
@@ -218,12 +580,24 @@ async function getPurchaseById(tenantId, purchaseId) {
     imeiByItem.get(key).push(imei);
   }
 
+  const poObj = purchase.toObject();
+  const enrichedSummary = attachPurchaseSummary(
+    poObj,
+    financialMaps.returnedByPoId.get(String(purchase._id)) || 0,
+    financialMaps.paidByPoId.get(String(purchase._id)) || 0
+  );
+
   return {
-    ...purchase.toObject(),
-    items: items.map((item) => ({
-      ...item,
-      imeis: imeiByItem.get(String(item._id)) || []
-    }))
+    ...enrichedSummary,
+    items: items.map((item) => {
+      const returnedQuantity = returnedQtyByItemId.get(String(item._id)) || 0;
+      return {
+        ...item,
+        returnedQuantity,
+        remainingQuantity: Math.max(0, item.quantity - returnedQuantity),
+        imeis: imeiByItem.get(String(item._id)) || []
+      };
+    })
   };
 }
 
@@ -456,7 +830,11 @@ async function listPurchaseReturns(tenantId, query = {}) {
 
   const [items, total] = await Promise.all([
     PurchaseReturn.find(filter)
-      .populate('purchaseId', 'purchaseNumber supplierId')
+      .populate({
+        path: 'purchaseId',
+        select: 'purchaseNumber supplierId',
+        populate: { path: 'supplierId', select: 'name state' }
+      })
       .sort(sort)
       .skip(skip)
       .limit(limit)
@@ -464,12 +842,23 @@ async function listPurchaseReturns(tenantId, query = {}) {
     PurchaseReturn.countDocuments(filter)
   ]);
 
-  return { items, meta: buildPaginationMeta(total, page, limit) };
+  const enrichedItems = items.map((ret) => ({
+    ...ret,
+    purchaseNumber: ret.purchaseId?.purchaseNumber || '',
+    supplierName: ret.purchaseId?.supplierId?.name || '',
+    supplierState: ret.purchaseId?.supplierId?.state || ''
+  }));
+
+  return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
 
 async function getPurchaseReturnById(tenantId, returnId) {
   const doc = await findTenantRecord(PurchaseReturn, returnId, tenantId, { label: 'PurchaseReturn' });
-  await doc.populate('purchaseId', 'purchaseNumber supplierId');
+  await doc.populate({
+    path: 'purchaseId',
+    select: 'purchaseNumber supplierId',
+    populate: { path: 'supplierId', select: 'name state' }
+  });
   const items = await PurchaseReturnItem.find({ purchaseReturnId: doc._id })
     .populate({
       path: 'purchaseItemId',
@@ -479,12 +868,16 @@ async function getPurchaseReturnById(tenantId, returnId) {
 
   return {
     ...doc.toObject(),
+    purchaseNumber: doc.purchaseId?.purchaseNumber || '',
+    supplierName: doc.purchaseId?.supplierId?.name || '',
     items
   };
 }
 
 module.exports = {
   createPurchase,
+  updatePurchase,
+  cancelPurchase,
   listPurchases,
   getPurchaseById,
   createPurchaseReturn,

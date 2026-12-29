@@ -1,100 +1,284 @@
-import { useState, useMemo, useEffect } from 'react';
-import { Plus, Trash2, CheckCircle2, Eye, Pencil, RotateCcw, Ban } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, Trash2, CheckCircle2, Eye, Pencil, RotateCcw, Ban, RefreshCw } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import { getPurchasePaymentStatus, getReturnTotals } from '../../services/erpCalculations';
-import { formatDate, formatINR, todayISO } from '../../utils/format';
-import { calculateDocumentTotals, generateValidIMEI } from '../../utils/gst';
+import { api } from '../../services/api';
+import { formatDate, formatINR, INDIAN_STATES, round2, todayISO } from '../../utils/format';
+import { calculateDocumentTotals, generateValidIMEI, isValidIMEI } from '../../utils/gst';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { DataTable } from '../../components/ui/DataTable';
 import { Modal } from '../../components/ui/Modal';
 import { StatusText } from '../../components/ui/StatusText';
 import { StatCard } from '../../components/ui/StatCard';
 
+const PAYMENT_MODES = [
+  { value: 'bank_transfer', label: 'Bank Transfer' },
+  { value: 'upi', label: 'UPI' },
+  { value: 'cash', label: 'Cash' },
+  { value: 'card', label: 'Card' },
+  { value: 'cheque', label: 'Cheque' },
+];
+
+function extractApiError(err, fallback = 'Operation failed.') {
+  if (Array.isArray(err?.errors) && err.errors.length > 0) {
+    return err.errors.map((e) => e.message).join(' ');
+  }
+  return err?.message || fallback;
+}
+
+function nextDocNumber(prefix, list, field) {
+  const regex = /(\d+)$/;
+  let max = 0;
+  for (const item of list) {
+    const val = String(item[field] || '');
+    const m = val.match(regex);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `${prefix}${String(max + 1).padStart(3, '0')}`;
+}
+
+function getStateCodeByName(stateName, fallback = '24') {
+  if (!stateName) return fallback;
+  const matched = INDIAN_STATES.find(
+    (s) => s.name.toLowerCase() === String(stateName).trim().toLowerCase()
+  );
+  return matched?.code || fallback;
+}
+
+async function fetchAllPages(resourceApi, baseParams = {}) {
+  const firstRes = await resourceApi.list({ limit: 100, page: 1, ...baseParams });
+  const rows = Array.isArray(firstRes?.data) ? [...firstRes.data] : [];
+  const totalPages = firstRes?.meta?.totalPages || 1;
+  if (totalPages > 1) {
+    const restResponses = await Promise.all(
+      Array.from({ length: totalPages - 1 }, (_, idx) =>
+        resourceApi.list({ limit: 100, page: idx + 2, ...baseParams })
+      )
+    );
+    for (const res of restResponses) {
+      if (Array.isArray(res?.data)) {
+        rows.push(...res.data);
+      }
+    }
+  }
+  return rows;
+}
+
+function normalizePurchase(po) {
+  return {
+    ...po,
+    id: String(po._id),
+    supplierId: String(po.supplierId?._id || po.supplierId || ''),
+    supplierName: po.supplierName || po.supplierId?.name || '-',
+    supplierState: po.supplierState || po.supplierId?.state || '',
+    date: po.purchaseDate ? String(po.purchaseDate).slice(0, 10) : '',
+    grandTotal: Number(po.grandTotal || 0),
+    returnedAmount: Number(po.returnedAmount || 0),
+    paidAmount: Number(po.paidAmount || 0),
+    balanceAmount: Number(po.balanceAmount || 0),
+    paymentStatus: po.paymentStatus || 'unpaid',
+  };
+}
+
+function normalizePurchaseReturn(pr) {
+  return {
+    ...pr,
+    id: String(pr._id),
+    purchaseId: String(pr.purchaseId?._id || pr.purchaseId || ''),
+    purchaseNumber: pr.purchaseNumber || pr.purchaseId?.purchaseNumber || '-',
+    supplierName: pr.supplierName || pr.purchaseId?.supplierId?.name || '-',
+    date: pr.returnDate ? String(pr.returnDate).slice(0, 10) : '',
+    grandTotal: Number(pr.grandTotal || 0),
+  };
+}
+
+function normalizeSupplier(s) {
+  return {
+    ...s,
+    id: String(s._id),
+    state: s.state || '',
+  };
+}
+
+function normalizeProduct(p) {
+  return {
+    ...p,
+    id: String(p._id),
+    hsn: p.hsn || '8517',
+    variant: p.variant || '',
+    purchasePrice: Number(p.purchasePrice ?? 0),
+    gstRate: Number(p.gstRate ?? 18),
+    trackImei: Boolean(p.trackImei),
+    isActive: p.isActive !== false,
+  };
+}
+
 export function PurchasesPage() {
-  const {
-    state,
-    moduleSubIntent,
-    clearIntent,
-    can,
-    savePurchase,
-    cancelPurchase,
-    createPurchaseReturn,
-    requestConfirm,
-  } = useERP();
+  const { state: erpState, moduleSubIntent, clearIntent, can, requestConfirm, notify } = useERP();
 
   const [tab, setTab] = useState('bills');
+  const [purchases, setPurchases] = useState([]);
+  const [purchaseReturns, setPurchaseReturns] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
   const [formOpen, setFormOpen] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
+
   const [detailPo, setDetailPo] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
   const [returnPo, setReturnPo] = useState(null);
-  const [returnForm, setReturnForm] = useState({ date: todayISO(), reason: '', selectedImeis: {}, qtyMap: {} });
+  const [returnError, setReturnError] = useState('');
+  const [returnSaving, setReturnSaving] = useState(false);
+  const [returnForm, setReturnForm] = useState({
+    returnNumber: '',
+    date: todayISO(),
+    reason: '',
+    selectedImeis: {},
+    qtyMap: {},
+  });
 
   const [form, setForm] = useState({
     id: null,
-    supplierId: state.suppliers[0]?.id || '',
+    purchaseNumber: '',
+    supplierId: '',
     supplierInvoiceNo: '',
     date: todayISO(),
     notes: '',
     initialPaid: 0,
-    paymentMode: 'Bank Transfer',
+    paymentMode: 'bank_transfer',
     items: [],
   });
 
-  useEffect(() => {
-    if (moduleSubIntent === 'new_purchase') {
-      openNewPurchase();
-      clearIntent();
-    }
-  }, [moduleSubIntent]);
+  const storeStateName = erpState?.tenant?.state || 'Gujarat';
+  const storeStateCode = useMemo(() => getStateCodeByName(storeStateName, '24'), [storeStateName]);
 
-  const enrichedPurchases = useMemo(
-    () =>
-      state.purchases.map((po) => ({
-        ...po,
-        payInfo: getPurchasePaymentStatus(po, state.payments, state.purchaseReturns, state.settings),
-      })),
-    [state.purchases, state.payments, state.purchaseReturns, state.settings]
+  const loadPurchaseData = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [poRows, retRows, supRows, prodRows] = await Promise.all([
+        fetchAllPages(api.purchases),
+        fetchAllPages(api.purchaseReturns),
+        fetchAllPages(api.suppliers),
+        fetchAllPages(api.products),
+      ]);
+      setPurchases(poRows.map(normalizePurchase));
+      setPurchaseReturns(retRows.map(normalizePurchaseReturn));
+      setSuppliers(supRows.map(normalizeSupplier));
+      setProducts(prodRows.map(normalizeProduct));
+    } catch (err) {
+      setLoadError(extractApiError(err, 'Failed to load purchases from database.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadPurchaseData();
+  }, [loadPurchaseData]);
+
+  const openNewPurchase = useCallback(
+    (supplierList = suppliers, poList = purchases) => {
+      setFormError('');
+      setForm({
+        id: null,
+        purchaseNumber: nextDocNumber('PO/26-27/', poList, 'purchaseNumber'),
+        supplierId: supplierList[0]?.id || '',
+        supplierInvoiceNo: '',
+        date: todayISO(),
+        notes: '',
+        initialPaid: 0,
+        paymentMode: 'bank_transfer',
+        items: [],
+      });
+      setFormOpen(true);
+    },
+    [suppliers, purchases]
   );
 
-  const summary = useMemo(() => {
-    const confirmed = enrichedPurchases.filter((p) => p.status === 'confirmed');
-    const total = confirmed.reduce((a, p) => a + p.payInfo.grandTotal, 0);
-    const paid = confirmed.reduce((a, p) => a + p.payInfo.paid, 0);
-    const due = confirmed.reduce((a, p) => a + p.payInfo.balance, 0);
-    return { count: confirmed.length, total, paid, due, drafts: enrichedPurchases.filter((p) => p.status === 'draft').length };
-  }, [enrichedPurchases]);
+  useEffect(() => {
+    if (moduleSubIntent === 'new_purchase' && !loading) {
+      openNewPurchase(suppliers, purchases);
+      clearIntent();
+    }
+  }, [moduleSubIntent, loading, suppliers, purchases, openNewPurchase, clearIntent]);
 
-  const openNewPurchase = () => {
-    const sup = state.suppliers[0];
-    setForm({
-      id: null,
-      supplierId: sup?.id || '',
-      supplierInvoiceNo: '',
-      date: todayISO(),
-      notes: '',
-      initialPaid: 0,
-      paymentMode: 'Bank Transfer',
+  const summary = useMemo(() => {
+    const confirmed = purchases.filter((p) =>
+      ['received', 'partially_returned', 'returned'].includes(p.status)
+    );
+    const total = round2(
+      confirmed.reduce((acc, p) => acc + Math.max(0, round2(p.grandTotal - p.returnedAmount)), 0)
+    );
+    const paid = round2(confirmed.reduce((acc, p) => acc + p.paidAmount, 0));
+    const due = round2(confirmed.reduce((acc, p) => acc + p.balanceAmount, 0));
+    const drafts = purchases.filter((p) => p.status === 'draft').length;
+    return { count: confirmed.length, total, paid, due, drafts };
+  }, [purchases]);
+
+  const openViewDetail = async (row) => {
+    setDetailLoading(true);
+    setDetailPo({
+      ...row,
       items: [],
     });
-    setFormOpen(true);
+    try {
+      const res = await api.purchases.getById(row.id);
+      if (res?.data) {
+        setDetailPo(normalizePurchase(res.data));
+      }
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to load purchase details.'), 'error');
+      setDetailPo(null);
+    } finally {
+      setDetailLoading(false);
+    }
   };
 
-  const openEditDraft = (po) => {
-    setForm({
-      id: po.id,
-      purchaseNumber: po.purchaseNumber,
-      supplierId: po.supplierId,
-      supplierInvoiceNo: po.supplierInvoiceNo || '',
-      date: po.date,
-      notes: po.notes || '',
-      initialPaid: 0,
-      paymentMode: 'Bank Transfer',
-      items: po.items.map((it) => ({ ...it, imeis: [...(it.imeis || [])] })),
-    });
-    setFormOpen(true);
+  const openEditDraft = async (row) => {
+    setFormError('');
+    try {
+      const res = await api.purchases.getById(row.id);
+      const po = res?.data;
+      if (!po) return;
+      setForm({
+        id: String(po._id),
+        purchaseNumber: po.purchaseNumber,
+        supplierId: String(po.supplierId?._id || po.supplierId || ''),
+        supplierInvoiceNo: po.supplierInvoiceNumber || '',
+        date: po.purchaseDate ? String(po.purchaseDate).slice(0, 10) : todayISO(),
+        notes: '',
+        initialPaid: 0,
+        paymentMode: 'bank_transfer',
+        items: (po.items || []).map((it) => {
+          const trackImei = Boolean(it.productId?.trackImei);
+          const qty = Number(it.quantity) || 1;
+          return {
+            productId: String(it.productId?._id || it.productId || ''),
+            productName: it.productId?.name || 'Product',
+            variant: it.productId?.variant || '',
+            hsn: it.productId?.hsn || '8517',
+            qty,
+            unitPrice: Number(it.unitPrice) || 0,
+            discount: Number(it.discount) || 0,
+            gstRate: Number(it.gstRate ?? 18),
+            trackImei,
+            imeis: trackImei ? Array.from({ length: qty }, () => '') : [],
+          };
+        }),
+      });
+      setFormOpen(true);
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to load draft purchase.'), 'error');
+    }
   };
 
   const addItemLine = (productId) => {
-    const prod = state.products.find((p) => p.id === productId);
+    const prod = products.find((p) => p.id === productId);
     if (!prod) return;
     setForm((prev) => ({
       ...prev,
@@ -104,7 +288,7 @@ export function PurchasesPage() {
           productId: prod.id,
           productName: prod.name,
           variant: prod.variant || '',
-          hsnCode: prod.hsnCode || '8517',
+          hsn: prod.hsn || '8517',
           qty: 1,
           unitPrice: prod.purchasePrice || 0,
           discount: 0,
@@ -142,70 +326,242 @@ export function PurchasesPage() {
     updateLine(idx, { imeis });
   };
 
-  const selectedSupplier = state.suppliers.find((s) => s.id === form.supplierId);
+  const selectedSupplier = suppliers.find((s) => s.id === form.supplierId);
+  const selectedSupplierStateCode = useMemo(
+    () => getStateCodeByName(selectedSupplier?.state || storeStateName, storeStateCode),
+    [selectedSupplier?.state, storeStateName, storeStateCode]
+  );
+
   const liveTotals = useMemo(
     () =>
       calculateDocumentTotals(
         form.items,
-        state.settings.stateCode,
-        selectedSupplier?.stateCode || state.settings.stateCode,
+        storeStateCode,
+        selectedSupplierStateCode,
         0
       ),
-    [form.items, selectedSupplier, state.settings.stateCode]
+    [form.items, storeStateCode, selectedSupplierStateCode]
   );
 
-  const handleSave = (status) => {
-    if (!form.supplierId) return;
-    if (!form.items.length) return;
-    const res = savePurchase(
-      {
-        ...form,
-        items: form.items.map((it) => ({
-          ...it,
-          qty: Math.max(1, Number(it.qty) || 1),
-          unitPrice: Math.max(0, Number(it.unitPrice) || 0),
-          discount: Math.max(0, Number(it.discount) || 0),
-          imeis: it.trackImei ? (it.imeis || []).map((x) => x.trim()) : [],
-        })),
-      },
-      status
-    );
-    if (res.ok) setFormOpen(false);
-  };
+  const handleSave = async (status) => {
+    setFormError('');
+    if (!form.supplierId) {
+      setFormError('Please select a supplier.');
+      return;
+    }
+    if (!String(form.purchaseNumber || '').trim()) {
+      setFormError('Purchase number is required.');
+      return;
+    }
+    if (!form.items.length) {
+      setFormError('Add at least one product line.');
+      return;
+    }
 
-  const openReturnModal = (po) => {
-    setReturnPo(po);
-    setReturnForm({ date: todayISO(), reason: 'Defective / Excess units', selectedImeis: {}, qtyMap: {} });
-  };
-
-  const handleReturnSubmit = (e) => {
-    e.preventDefault();
-    if (!returnPo) return;
-    const items = [];
-    for (const it of returnPo.items) {
-      if (it.trackImei) {
-        const chosen = (returnForm.selectedImeis[it.productId] || []).filter(Boolean);
-        if (chosen.length > 0) {
-          items.push({ ...it, qty: chosen.length, imeis: chosen });
-        }
-      } else {
-        const q = Number(returnForm.qtyMap[it.productId]) || 0;
-        if (q > 0) {
-          items.push({ ...it, qty: q, imeis: [] });
+    if (status === 'received') {
+      const seenImeis = new Set();
+      for (const it of form.items) {
+        if (it.trackImei) {
+          const qty = Math.max(1, parseInt(it.qty, 10) || 1);
+          const imeis = (it.imeis || []).slice(0, qty).map((x) => String(x || '').trim());
+          if (imeis.length !== qty || imeis.some((val) => !isValidIMEI(val))) {
+            setFormError(`Enter ${qty} valid 15-digit numeric IMEI number(s) for "${it.productName}".`);
+            return;
+          }
+          for (const val of imeis) {
+            if (seenImeis.has(val)) {
+              setFormError(`Duplicate IMEI ${val} entered on this purchase bill.`);
+              return;
+            }
+            seenImeis.add(val);
+          }
         }
       }
     }
-    const res = createPurchaseReturn({
-      purchaseId: returnPo.id,
-      date: returnForm.date,
-      reason: returnForm.reason,
-      items,
-    });
-    if (res.ok) setReturnPo(null);
+
+    const payload = {
+      supplierId: form.supplierId,
+      purchaseNumber: String(form.purchaseNumber).trim().toUpperCase(),
+      supplierInvoiceNumber: String(form.supplierInvoiceNo || '').trim(),
+      purchaseDate: form.date || todayISO(),
+      status,
+      items: form.items.map((it) => {
+        const quantity = Math.max(1, parseInt(it.qty, 10) || 1);
+        return {
+          productId: it.productId,
+          quantity,
+          unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+          discount: Math.max(0, Number(it.discount) || 0),
+          gstRate: Number(it.gstRate ?? 18),
+          imeis:
+            status === 'received' && it.trackImei
+              ? (it.imeis || [])
+                  .slice(0, quantity)
+                  .map((imeiNumber) => ({ imeiNumber: String(imeiNumber).trim() }))
+              : [],
+        };
+      }),
+    };
+
+    setSaving(true);
+    try {
+      const res = form.id
+        ? await api.purchases.update(form.id, payload)
+        : await api.purchases.create(payload);
+      const savedPo = res?.data;
+
+      const initialPaid = Number(form.initialPaid) || 0;
+      if (status === 'received' && initialPaid > 0 && savedPo?._id) {
+        const allocAmount = round2(Math.min(initialPaid, Number(savedPo.grandTotal || 0)));
+        if (allocAmount > 0) {
+          try {
+            await api.payments.create({
+              paymentType: 'payment',
+              partyType: 'Supplier',
+              partyId: savedPo.supplierId,
+              paymentNumber: `PAY-${Date.now().toString().slice(-6)}`,
+              paymentDate: form.date || todayISO(),
+              amount: round2(initialPaid),
+              paymentMode: form.paymentMode || 'bank_transfer',
+              reference: savedPo.purchaseNumber,
+              notes: form.notes ? String(form.notes).trim() : `Initial payment against ${savedPo.purchaseNumber}`,
+              status: 'completed',
+              allocations: [
+                {
+                  invoiceType: 'Purchase',
+                  invoiceId: savedPo._id,
+                  allocatedAmount: allocAmount,
+                },
+              ],
+            });
+          } catch (payErr) {
+            notify(
+              `Purchase ${savedPo.purchaseNumber} saved, but initial payment failed: ${extractApiError(payErr)}`,
+              'error'
+            );
+            setFormOpen(false);
+            await loadPurchaseData();
+            return;
+          }
+        }
+      }
+
+      notify(
+        status === 'draft'
+          ? `Draft purchase ${savedPo?.purchaseNumber || ''} saved.`
+          : `Purchase ${savedPo?.purchaseNumber || ''} confirmed and stock updated.`,
+        'success'
+      );
+      setFormOpen(false);
+      await loadPurchaseData();
+    } catch (err) {
+      setFormError(extractApiError(err, 'Failed to save purchase bill.'));
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const availableImeisForPo = (po, productId) =>
-    state.imeis.filter((i) => i.purchaseId === po.id && i.productId === productId && i.status === 'in_stock');
+  const handleCancelPurchase = (row) => {
+    requestConfirm({
+      title: `Cancel ${row.purchaseNumber}?`,
+      message:
+        row.status === 'received'
+          ? 'This reverses accessory stock and marks unsold IMEIs from this bill as returned/removed from stock. Blocked if any handset is sold or payments are allocated.'
+          : 'This cancels the draft purchase order.',
+      confirmLabel: 'Cancel Purchase',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await api.purchases.cancel(row.id);
+          notify(`Purchase ${row.purchaseNumber} cancelled.`, 'success');
+          await loadPurchaseData();
+        } catch (err) {
+          notify(extractApiError(err, 'Failed to cancel purchase.'), 'error');
+        }
+      },
+    });
+  };
+
+  const openReturnModal = async (row) => {
+    setReturnError('');
+    try {
+      const res = await api.purchases.getById(row.id);
+      const po = res?.data;
+      if (!po) return;
+      setReturnPo(po);
+      setReturnForm({
+        returnNumber: nextDocNumber('DN/26-27/', purchaseReturns, 'returnNumber'),
+        date: todayISO(),
+        reason: 'Defective / Excess units',
+        selectedImeis: {},
+        qtyMap: {},
+      });
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to load purchase items for return.'), 'error');
+    }
+  };
+
+  const handleReturnSubmit = async (e) => {
+    e.preventDefault();
+    if (!returnPo) return;
+    setReturnError('');
+
+    if (!String(returnForm.returnNumber || '').trim()) {
+      setReturnError('Debit Note / Return Number is required.');
+      return;
+    }
+    if (!String(returnForm.reason || '').trim()) {
+      setReturnError('Return reason is required.');
+      return;
+    }
+
+    const items = [];
+    for (const it of returnPo.items || []) {
+      const purchaseItemId = String(it._id);
+      const trackImei = Boolean(it.productId?.trackImei);
+      if (trackImei) {
+        const chosen = (returnForm.selectedImeis[purchaseItemId] || []).filter(Boolean);
+        if (chosen.length > 0) {
+          items.push({
+            purchaseItemId,
+            quantity: chosen.length,
+            imeiIds: chosen,
+          });
+        }
+      } else {
+        const q = parseInt(returnForm.qtyMap[purchaseItemId], 10) || 0;
+        if (q > 0) {
+          items.push({
+            purchaseItemId,
+            quantity: q,
+          });
+        }
+      }
+    }
+
+    if (items.length === 0) {
+      setReturnError('Select at least one IMEI or quantity to return.');
+      return;
+    }
+
+    setReturnSaving(true);
+    try {
+      await api.purchaseReturns.create({
+        purchaseId: String(returnPo._id),
+        returnNumber: String(returnForm.returnNumber).trim().toUpperCase(),
+        returnDate: returnForm.date || todayISO(),
+        reason: String(returnForm.reason).trim(),
+        items,
+      });
+      notify('Purchase return (Debit Note) recorded.', 'success');
+      setReturnPo(null);
+      await loadPurchaseData();
+    } catch (err) {
+      setReturnError(extractApiError(err, 'Failed to record purchase return.'));
+    } finally {
+      setReturnSaving(false);
+    }
+  };
 
   return (
     <div>
@@ -213,43 +569,75 @@ export function PurchasesPage() {
         title="Purchase Management"
         subtitle="Record supplier GST bills, register IMEI serial numbers into stock, and process purchase returns"
         tabs={[
-          { key: 'bills', label: 'Purchase Bills', count: state.purchases.length },
-          { key: 'returns', label: 'Purchase Returns (Debit Notes)', count: state.purchaseReturns.length },
+          { key: 'bills', label: 'Purchase Bills', count: purchases.length },
+          { key: 'returns', label: 'Purchase Returns (Debit Notes)', count: purchaseReturns.length },
         ]}
         activeTab={tab}
         onTabChange={setTab}
         actions={
-          can('purchases', 'create') && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={openNewPurchase}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              onClick={loadPurchaseData}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-60"
             >
-              <Plus className="w-4 h-4" />
-              New Purchase
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
             </button>
-          )
+            {can('purchases', 'create') && (
+              <button
+                type="button"
+                onClick={() => openNewPurchase()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                New Purchase
+              </button>
+            )}
+          </div>
         }
       />
+
+      {loadError && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadPurchaseData}
+            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
         <StatCard label="Confirmed Purchases" value={formatINR(summary.total)} subtext={`${summary.count} bills · ${summary.drafts} draft`} />
         <StatCard label="Supplier Paid" value={formatINR(summary.paid)} subtext="Linked payments settled" />
         <StatCard label="Payable Balance" value={formatINR(summary.due)} subtext="Pending to distributors" />
-        <StatCard label="Debit Notes" value={String(state.purchaseReturns.length)} subtext="Purchase returns recorded" />
+        <StatCard label="Debit Notes" value={String(purchaseReturns.length)} subtext="Purchase returns recorded" />
       </div>
 
       {tab === 'bills' && (
         <DataTable
-          data={enrichedPurchases}
+          data={purchases}
           searchPlaceholder="Search PO number, supplier, invoice ref..."
-          searchKeys={['purchaseNumber', 'supplierName', 'supplierInvoiceNo']}
+          searchKeys={['purchaseNumber', 'supplierName', 'supplierInvoiceNumber']}
+          emptyTitle={loading ? 'Loading purchase bills...' : 'No purchase bills found'}
+          emptyDescription={
+            loading
+              ? 'Fetching supplier purchase bills from MongoDB.'
+              : 'Click "+ New Purchase" to record a supplier GST bill and register stock.'
+          }
           filters={[
             {
               key: 'status',
               label: 'Status',
               options: [
-                { value: 'confirmed', label: 'Confirmed' },
+                { value: 'received', label: 'Confirmed' },
+                { value: 'partially_returned', label: 'Partial Return' },
+                { value: 'returned', label: 'Returned' },
                 { value: 'draft', label: 'Draft' },
                 { value: 'cancelled', label: 'Cancelled' },
               ],
@@ -262,38 +650,43 @@ export function PurchasesPage() {
               render: (r) => (
                 <div>
                   <div className="font-mono text-[12.5px] font-medium text-[#1D4ED8]">{r.purchaseNumber}</div>
-                  {r.supplierInvoiceNo && <div className="text-[11px] text-slate-500 font-mono">Bill: {r.supplierInvoiceNo}</div>}
+                  {r.supplierInvoiceNumber && (
+                    <div className="text-[11px] text-slate-500 font-mono">Bill: {r.supplierInvoiceNumber}</div>
+                  )}
                 </div>
               ),
             },
             {
               key: 'supplierName',
               label: 'Supplier',
-              render: (r) => (
-                <div>
-                  <div className="font-medium text-slate-900">{r.supplierName}</div>
-                  <div className="text-[11px] text-slate-500">
-                    {r.supplierStateCode !== state.settings.stateCode ? 'Inter-State (IGST)' : 'Intra-State (CGST+SGST)'}
+              render: (r) => {
+                const isInterState =
+                  r.supplierState &&
+                  r.supplierState.trim().toLowerCase() !== storeStateName.trim().toLowerCase();
+                return (
+                  <div>
+                    <div className="font-medium text-slate-900">{r.supplierName}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {isInterState ? 'Inter-State (IGST)' : 'Intra-State (CGST+SGST)'}
+                    </div>
                   </div>
-                </div>
-              ),
+                );
+              },
             },
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.date) },
+            { key: 'date', label: 'Date', render: (r) => formatDate(r.purchaseDate) },
             {
-              key: 'total',
+              key: 'grandTotal',
               label: 'Total',
               align: 'right',
-              sortValue: (r) => r.payInfo.grandTotal,
-              render: (r) => <span className="font-medium text-slate-900">{formatINR(r.payInfo.grandTotal)}</span>,
+              render: (r) => <span className="font-medium text-slate-900">{formatINR(r.grandTotal)}</span>,
             },
             {
-              key: 'balance',
+              key: 'balanceAmount',
               label: 'Balance',
               align: 'right',
-              sortValue: (r) => r.payInfo.balance,
               render: (r) =>
-                r.payInfo.balance > 0 ? (
-                  <span className="text-amber-700 font-medium">{formatINR(r.payInfo.balance)}</span>
+                r.balanceAmount > 0 ? (
+                  <span className="text-amber-700 font-medium">{formatINR(r.balanceAmount)}</span>
                 ) : (
                   '—'
                 ),
@@ -301,7 +694,15 @@ export function PurchasesPage() {
             {
               key: 'status',
               label: 'Status',
-              render: (r) => <StatusText status={r.status === 'confirmed' ? r.payInfo.label : r.status} />,
+              render: (r) => {
+                if (r.status === 'received') {
+                  return <StatusText status={r.paymentStatus} />;
+                }
+                if (r.status === 'partially_returned') {
+                  return <StatusText status="partial" label="Partial Return" />;
+                }
+                return <StatusText status={r.status} />;
+              },
             },
             {
               key: 'actions',
@@ -312,7 +713,7 @@ export function PurchasesPage() {
                 <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
-                    onClick={() => setDetailPo(r)}
+                    onClick={() => openViewDetail(r)}
                     className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
                     title="View details"
                   >
@@ -328,7 +729,7 @@ export function PurchasesPage() {
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {r.status === 'confirmed' && can('purchases', 'return') && (
+                  {['received', 'partially_returned'].includes(r.status) && can('purchases', 'return') && (
                     <button
                       type="button"
                       onClick={() => openReturnModal(r)}
@@ -338,21 +739,10 @@ export function PurchasesPage() {
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {r.status !== 'cancelled' && can('purchases', 'cancel') && (
+                  {['draft', 'received'].includes(r.status) && can('purchases', 'cancel') && (
                     <button
                       type="button"
-                      onClick={() =>
-                        requestConfirm({
-                          title: `Cancel ${r.purchaseNumber}?`,
-                          message:
-                            r.status === 'confirmed'
-                              ? 'This reverses accessory stock and marks unsold IMEIs from this bill as cancelled. Blocked if any handset is already sold.'
-                              : 'This cancels the draft purchase order.',
-                          confirmLabel: 'Cancel Purchase',
-                          variant: 'danger',
-                          onConfirm: () => cancelPurchase(r.id),
-                        })
-                      }
+                      onClick={() => handleCancelPurchase(r)}
                       className="p-1.5 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                       title="Cancel purchase"
                     >
@@ -368,22 +758,26 @@ export function PurchasesPage() {
 
       {tab === 'returns' && (
         <DataTable
-          data={state.purchaseReturns}
+          data={purchaseReturns}
           searchPlaceholder="Search debit note, PO, supplier..."
           searchKeys={['returnNumber', 'purchaseNumber', 'supplierName', 'reason']}
-          emptyTitle="No purchase returns yet"
-          emptyDescription="Use the return action on any confirmed purchase bill to issue a Debit Note."
+          emptyTitle={loading ? 'Loading debit notes...' : 'No purchase returns yet'}
+          emptyDescription={
+            loading
+              ? 'Fetching debit notes from MongoDB.'
+              : 'Use the return action on any confirmed purchase bill to issue a Debit Note.'
+          }
           columns={[
             { key: 'returnNumber', label: 'Debit Note', cellClassName: 'font-mono text-[12.5px] font-medium text-slate-900' },
             { key: 'purchaseNumber', label: 'Against PO', cellClassName: 'font-mono text-[12.5px] text-[#1D4ED8]' },
             { key: 'supplierName', label: 'Supplier' },
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.date) },
+            { key: 'date', label: 'Date', render: (r) => formatDate(r.returnDate) },
             { key: 'reason', label: 'Reason' },
             {
-              key: 'amount',
+              key: 'grandTotal',
               label: 'Return Value',
               align: 'right',
-              render: (r) => formatINR(getReturnTotals(r, state.settings, r.supplierStateCode).grandTotal),
+              render: (r) => <span className="font-medium text-slate-900">{formatINR(r.grandTotal)}</span>,
             },
           ]}
         />
@@ -392,7 +786,9 @@ export function PurchasesPage() {
       {/* New / Edit Purchase Modal */}
       <Modal
         open={formOpen}
-        onClose={() => setFormOpen(false)}
+        onClose={() => {
+          if (!saving) setFormOpen(false);
+        }}
         title={form.id ? `Edit Draft Purchase · ${form.purchaseNumber || ''}` : 'New Purchase Bill'}
         subtitle="Draft bills do not change stock. Confirming adds IMEIs and accessory quantities immediately."
         size="xl"
@@ -401,13 +797,14 @@ export function PurchasesPage() {
             <button
               type="button"
               onClick={() => setFormOpen(false)}
-              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              disabled={saving}
+              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
             >
               Cancel
             </button>
             <button
               type="button"
-              disabled={!form.items.length}
+              disabled={!form.items.length || saving}
               onClick={() => handleSave('draft')}
               className="px-4 py-2 text-[13px] font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50 cursor-pointer"
             >
@@ -416,19 +813,35 @@ export function PurchasesPage() {
             {can('purchases', 'confirm') && (
               <button
                 type="button"
-                disabled={!form.items.length}
-                onClick={() => handleSave('confirmed')}
+                disabled={!form.items.length || saving}
+                onClick={() => handleSave('received')}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-50 cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                Confirm &amp; Add Stock
+                {saving ? 'Saving...' : 'Confirm & Add Stock'}
               </button>
             )}
           </>
         }
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          {formError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {formError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Purchase No. *</label>
+              <input
+                type="text"
+                value={form.purchaseNumber}
+                onChange={(e) => setForm({ ...form, purchaseNumber: e.target.value.toUpperCase() })}
+                placeholder="PO/26-27/001"
+                className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Supplier *</label>
               <select
@@ -436,12 +849,20 @@ export function PurchasesPage() {
                 onChange={(e) => setForm({ ...form, supplierId: e.target.value })}
                 className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
-                {state.suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.stateCode === state.settings.stateCode ? 'Intra-State' : 'IGST'})
-                  </option>
-                ))}
+                <option value="">-- Select Supplier --</option>
+                {suppliers.map((s) => {
+                  const isInter =
+                    s.state && s.state.trim().toLowerCase() !== storeStateName.trim().toLowerCase();
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({isInter ? 'IGST' : 'Intra-State'})
+                    </option>
+                  );
+                })}
               </select>
+              {suppliers.length === 0 && (
+                <p className="mt-1 text-[11px] text-amber-700">Create a supplier first in Master Data.</p>
+              )}
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Supplier Bill / Ref No.</label>
@@ -477,11 +898,13 @@ export function PurchasesPage() {
               className="flex-1 h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-slate-50"
             >
               <option value="">+ Select product to add to purchase bill...</option>
-              {state.products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.variant}) — {p.trackImei ? 'IMEI Tracked' : 'Qty'} · Cost {formatINR(p.purchasePrice)}
-                </option>
-              ))}
+              {products
+                .filter((p) => p.isActive)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} {p.variant ? `(${p.variant})` : ''} — {p.trackImei ? 'IMEI Tracked' : 'Qty'} · Cost {formatINR(p.purchasePrice)}
+                  </option>
+                ))}
             </select>
           </div>
 
@@ -498,7 +921,7 @@ export function PurchasesPage() {
                     <div className="col-span-12 sm:col-span-4">
                       <div className="text-[13px] font-medium text-slate-900">{item.productName}</div>
                       <div className="text-[11.5px] text-slate-500">
-                        {item.variant} · HSN {item.hsnCode} · {item.trackImei ? 'IMEI Serial' : 'Qty Stock'}
+                        {item.variant || 'Standard'} · HSN {item.hsn} · {item.trackImei ? 'IMEI Serial' : 'Qty Stock'}
                       </div>
                     </div>
                     <div className="col-span-3 sm:col-span-2">
@@ -516,6 +939,7 @@ export function PurchasesPage() {
                       <input
                         type="number"
                         min="0"
+                        step="0.01"
                         value={item.unitPrice}
                         onChange={(e) => updateLine(idx, { unitPrice: Number(e.target.value) })}
                         className="w-full h-8 px-2 text-[13px] border border-slate-300 rounded bg-white tabular-nums"
@@ -551,7 +975,7 @@ export function PurchasesPage() {
                     <div className="pt-2 border-t border-slate-200/80">
                       <div className="flex items-center justify-between mb-1.5">
                         <span className="text-[11.5px] font-medium text-slate-600">
-                          Enter {item.qty} unique 15-digit IMEI number(s) (required to confirm):
+                          Enter {item.qty} unique 15-digit IMEI number(s) (required to confirm; drafts omit IMEIs until confirmed):
                         </span>
                         <button
                           type="button"
@@ -604,6 +1028,7 @@ export function PurchasesPage() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={form.initialPaid}
                     onChange={(e) => setForm({ ...form, initialPaid: e.target.value })}
                     className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
@@ -616,10 +1041,9 @@ export function PurchasesPage() {
                     onChange={(e) => setForm({ ...form, paymentMode: e.target.value })}
                     className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
                   >
-                    <option>Bank Transfer</option>
-                    <option>UPI</option>
-                    <option>Cash</option>
-                    <option>Card</option>
+                    {PAYMENT_MODES.map((m) => (
+                      <option key={m.value} value={m.value}>{m.label}</option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -661,7 +1085,7 @@ export function PurchasesPage() {
         open={Boolean(detailPo)}
         onClose={() => setDetailPo(null)}
         title={`Purchase Bill · ${detailPo?.purchaseNumber || ''}`}
-        subtitle={detailPo ? `${detailPo.supplierName} · ${formatDate(detailPo.date)}` : ''}
+        subtitle={detailPo ? `${detailPo.supplierName} · ${formatDate(detailPo.purchaseDate)}` : ''}
         size="lg"
       >
         {detailPo && (
@@ -669,56 +1093,69 @@ export function PurchasesPage() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12.5px] bg-slate-50 border border-slate-200 rounded-lg p-3">
               <div>
                 <div className="text-slate-500">Status</div>
-                <StatusText status={detailPo.status} />
+                <StatusText
+                  status={
+                    detailPo.status === 'received'
+                      ? detailPo.paymentStatus
+                      : detailPo.status === 'partially_returned'
+                        ? 'partial'
+                        : detailPo.status
+                  }
+                  label={detailPo.status === 'partially_returned' ? 'Partial Return' : undefined}
+                />
               </div>
               <div>
                 <div className="text-slate-500">Supplier Bill</div>
-                <div className="font-mono text-slate-900">{detailPo.supplierInvoiceNo || '-'}</div>
+                <div className="font-mono text-slate-900">{detailPo.supplierInvoiceNumber || '-'}</div>
               </div>
               <div>
                 <div className="text-slate-500">Paid</div>
-                <div className="font-medium text-emerald-700 tabular-nums">{formatINR(detailPo.payInfo.paid)}</div>
+                <div className="font-medium text-emerald-700 tabular-nums">{formatINR(detailPo.paidAmount)}</div>
               </div>
               <div>
                 <div className="text-slate-500">Balance Due</div>
-                <div className="font-medium text-amber-700 tabular-nums">{formatINR(detailPo.payInfo.balance)}</div>
+                <div className="font-medium text-amber-700 tabular-nums">{formatINR(detailPo.balanceAmount)}</div>
               </div>
             </div>
 
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <table className="w-full text-left border-collapse text-[12.5px]">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                  <tr>
-                    <th className="px-3 py-2">Product</th>
-                    <th className="px-3 py-2 text-center">Qty</th>
-                    <th className="px-3 py-2 text-right">Rate</th>
-                    <th className="px-3 py-2 text-right">GST</th>
-                    <th className="px-3 py-2 text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {detailPo.items.map((it, idx) => (
-                    <tr key={idx}>
-                      <td className="px-3 py-2">
-                        <div className="font-medium text-slate-900">{it.productName}</div>
-                        <div className="text-[11px] text-slate-500">{it.variant}</div>
-                        {it.imeis?.length > 0 && (
-                          <div className="text-[10.5px] font-mono text-slate-600 mt-1">
-                            IMEIs: {it.imeis.join(', ')}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-center tabular-nums">{it.qty}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{formatINR(it.unitPrice)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{it.gstRate}%</td>
-                      <td className="px-3 py-2 text-right font-medium tabular-nums">
-                        {formatINR(it.qty * it.unitPrice * (1 + it.gstRate / 100))}
-                      </td>
+            {detailLoading ? (
+              <div className="py-8 text-center text-[13px] text-slate-500">Loading line items &amp; IMEIs...</div>
+            ) : (
+              <div className="border border-slate-200 rounded-lg overflow-hidden">
+                <table className="w-full text-left border-collapse text-[12.5px]">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <tr>
+                      <th className="px-3 py-2">Product</th>
+                      <th className="px-3 py-2 text-center">Qty</th>
+                      <th className="px-3 py-2 text-right">Rate</th>
+                      <th className="px-3 py-2 text-right">GST</th>
+                      <th className="px-3 py-2 text-right">Total</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(detailPo.items || []).map((it) => (
+                      <tr key={it._id}>
+                        <td className="px-3 py-2">
+                          <div className="font-medium text-slate-900">{it.productId?.name || 'Product'}</div>
+                          <div className="text-[11px] text-slate-500">{it.productId?.variant || 'Standard'}</div>
+                          {it.imeis?.length > 0 && (
+                            <div className="text-[10.5px] font-mono text-slate-600 mt-1">
+                              IMEIs: {it.imeis.map((i) => `${i.imeiNumber} (${i.status})`).join(', ')}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-center tabular-nums">{it.quantity}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatINR(it.unitPrice)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{it.gstRate}%</td>
+                        <td className="px-3 py-2 text-right font-medium tabular-nums">
+                          {formatINR(it.totalAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </Modal>
@@ -726,7 +1163,9 @@ export function PurchasesPage() {
       {/* Purchase Return Modal */}
       <Modal
         open={Boolean(returnPo)}
-        onClose={() => setReturnPo(null)}
+        onClose={() => {
+          if (!returnSaving) setReturnPo(null);
+        }}
         title={`Purchase Return (Debit Note) · ${returnPo?.purchaseNumber || ''}`}
         subtitle="Only unsold IMEIs and currently available accessory stock can be returned."
         size="md"
@@ -735,23 +1174,40 @@ export function PurchasesPage() {
             <button
               type="button"
               onClick={() => setReturnPo(null)}
-              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+              disabled={returnSaving}
+              className="px-4 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
             >
               Cancel
             </button>
             <button
               type="submit"
               form="po-return-form"
-              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              disabled={returnSaving}
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer disabled:opacity-60"
             >
-              Record Return
+              {returnSaving ? 'Recording...' : 'Record Return'}
             </button>
           </>
         }
       >
         {returnPo && (
           <form id="po-return-form" onSubmit={handleReturnSubmit} className="space-y-4">
+            {returnError && (
+              <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {returnError}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Debit Note No. *</label>
+                <input
+                  type="text"
+                  value={returnForm.returnNumber}
+                  onChange={(e) => setReturnForm({ ...returnForm, returnNumber: e.target.value.toUpperCase() })}
+                  className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Return Date</label>
                 <input
@@ -761,8 +1217,8 @@ export function PurchasesPage() {
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
                 />
               </div>
-              <div>
-                <label className="block text-[12px] font-medium text-slate-700 mb-1">Reason</label>
+              <div className="sm:col-span-2">
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Reason *</label>
                 <input
                   type="text"
                   value={returnForm.reason}
@@ -773,35 +1229,41 @@ export function PurchasesPage() {
             </div>
 
             <div className="space-y-3">
-              {returnPo.items.map((it) => {
-                if (it.trackImei) {
-                  const avail = availableImeisForPo(returnPo, it.productId);
+              {(returnPo.items || []).map((it) => {
+                const purchaseItemId = String(it._id);
+                const trackImei = Boolean(it.productId?.trackImei);
+                const avail = (it.imeis || []).filter((im) => im.status === 'in_stock');
+
+                if (trackImei) {
                   return (
-                    <div key={it.productId} className="border border-slate-200 rounded-lg p-3">
-                      <div className="text-[13px] font-medium text-slate-900">{it.productName}</div>
+                    <div key={purchaseItemId} className="border border-slate-200 rounded-lg p-3">
+                      <div className="text-[13px] font-medium text-slate-900">
+                        {it.productId?.name || 'Product'} {it.productId?.variant ? `(${it.productId.variant})` : ''}
+                      </div>
                       {avail.length === 0 ? (
                         <div className="text-[12px] text-slate-500 mt-1">All units sold or already returned.</div>
                       ) : (
                         <div className="mt-2 space-y-1">
                           {avail.map((im) => {
-                            const checked = (returnForm.selectedImeis[it.productId] || []).includes(im.imei);
+                            const imeiId = String(im._id);
+                            const checked = (returnForm.selectedImeis[purchaseItemId] || []).includes(imeiId);
                             return (
-                              <label key={im.imei} className="flex items-center gap-2 text-[12px] font-mono cursor-pointer">
+                              <label key={imeiId} className="flex items-center gap-2 text-[12px] font-mono cursor-pointer">
                                 <input
                                   type="checkbox"
                                   checked={checked}
                                   onChange={(e) => {
-                                    const cur = returnForm.selectedImeis[it.productId] || [];
+                                    const cur = returnForm.selectedImeis[purchaseItemId] || [];
                                     const next = e.target.checked
-                                      ? [...cur, im.imei]
-                                      : cur.filter((x) => x !== im.imei);
+                                      ? [...cur, imeiId]
+                                      : cur.filter((x) => x !== imeiId);
                                     setReturnForm({
                                       ...returnForm,
-                                      selectedImeis: { ...returnForm.selectedImeis, [it.productId]: next },
+                                      selectedImeis: { ...returnForm.selectedImeis, [purchaseItemId]: next },
                                     });
                                   }}
                                 />
-                                {im.imei}
+                                {im.imeiNumber}
                               </label>
                             );
                           })}
@@ -810,21 +1272,27 @@ export function PurchasesPage() {
                     </div>
                   );
                 }
+
                 return (
-                  <div key={it.productId} className="border border-slate-200 rounded-lg p-3 flex items-center justify-between gap-3">
+                  <div key={purchaseItemId} className="border border-slate-200 rounded-lg p-3 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-[13px] font-medium text-slate-900">{it.productName}</div>
-                      <div className="text-[11.5px] text-slate-500">Purchased qty: {it.qty}</div>
+                      <div className="text-[13px] font-medium text-slate-900">
+                        {it.productId?.name || 'Product'} {it.productId?.variant ? `(${it.productId.variant})` : ''}
+                      </div>
+                      <div className="text-[11.5px] text-slate-500">
+                        Purchased: {it.quantity} · Returnable: {it.remainingQuantity ?? it.quantity}
+                      </div>
                     </div>
                     <input
                       type="number"
                       min="0"
-                      max={it.qty}
-                      value={returnForm.qtyMap[it.productId] || ''}
+                      max={it.remainingQuantity ?? it.quantity}
+                      disabled={(it.remainingQuantity ?? it.quantity) <= 0}
+                      value={returnForm.qtyMap[purchaseItemId] || ''}
                       onChange={(e) =>
                         setReturnForm({
                           ...returnForm,
-                          qtyMap: { ...returnForm.qtyMap, [it.productId]: e.target.value },
+                          qtyMap: { ...returnForm.qtyMap, [purchaseItemId]: e.target.value },
                         })
                       }
                       placeholder="Qty"

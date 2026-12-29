@@ -613,5 +613,105 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
       .set('Authorization', `Bearer ${ownerToken}`);
     expect(customersAfterOpenBalRes.status).toBe(200);
     expect(customersAfterOpenBalRes.body.data[0].balance).toBe(1500);
+
+    // 9. Verify enriched purchase/return lists, draft update -> confirm, payment check, and purchase cancellation
+    const [poListRes, prListRes] = await Promise.all([
+      request(app).get('/api/purchases').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/purchase-returns').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+    expect(poListRes.status).toBe(200);
+    expect(poListRes.body.data[0].supplierName).toBe('Mobile Hub Distro');
+    expect(poListRes.body.data[0].returnedAmount).toBe(76700);
+    expect(poListRes.body.data[0].balanceAmount).toBe(76700);
+
+    expect(prListRes.status).toBe(200);
+    expect(prListRes.body.data[0].purchaseNumber).toBe('PO-2026-001');
+    expect(prListRes.body.data[0].supplierName).toBe('Mobile Hub Distro');
+
+    const draftPoRes = await request(app)
+      .post('/api/purchases')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        supplierId,
+        purchaseNumber: 'PO-2026-002',
+        status: 'draft',
+        items: [{ productId, quantity: 1, unitPrice: 64000, gstRate: 18 }]
+      });
+    expect(draftPoRes.status).toBe(201);
+    const draftPoId = draftPoRes.body.data._id;
+    expect((await Product.findById(productId)).currentStock).toBe(0);
+
+    const confirmDraftRes = await request(app)
+      .put(`/api/purchases/${draftPoId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        status: 'received',
+        items: [
+          {
+            productId,
+            quantity: 1,
+            unitPrice: 64000,
+            gstRate: 18,
+            imeis: [{ imeiNumber: '353333333333333' }]
+          }
+        ]
+      });
+    expect(confirmDraftRes.status).toBe(200);
+    expect(confirmDraftRes.body.data.status).toBe('received');
+    expect((await Product.findById(productId)).currentStock).toBe(1);
+
+    const editConfirmedRes = await request(app)
+      .put(`/api/purchases/${draftPoId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ supplierInvoiceNumber: 'EDIT-FAIL' });
+    expect(editConfirmedRes.status).toBe(400);
+
+    const supPayRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'payment',
+        partyType: 'Supplier',
+        partyId: supplierId,
+        paymentNumber: 'PAY-SUP-001',
+        amount: 20000,
+        paymentMode: 'bank_transfer',
+        allocations: [{ invoiceType: 'Purchase', invoiceId: draftPoId, allocatedAmount: 20000 }]
+      });
+    expect(supPayRes.status).toBe(201);
+
+    const paidCancelRes = await request(app)
+      .patch(`/api/purchases/${draftPoId}/cancel`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(paidCancelRes.status).toBe(409);
+
+    const cancellablePoRes = await request(app)
+      .post('/api/purchases')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        supplierId,
+        purchaseNumber: 'PO-2026-003',
+        status: 'received',
+        items: [
+          {
+            productId,
+            quantity: 1,
+            unitPrice: 64000,
+            gstRate: 18,
+            imeis: [{ imeiNumber: '354444444444444' }]
+          }
+        ]
+      });
+    expect(cancellablePoRes.status).toBe(201);
+    const cancellablePoId = cancellablePoRes.body.data._id;
+    expect((await Product.findById(productId)).currentStock).toBe(2);
+
+    const cancelRes = await request(app)
+      .patch(`/api/purchases/${cancellablePoId}/cancel`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.body.data.status).toBe('cancelled');
+    expect((await Product.findById(productId)).currentStock).toBe(1);
+    expect((await IMEI.findOne({ imeiNumber: '354444444444444' })).status).toBe('returned_to_supplier');
   }, 30000);
 });

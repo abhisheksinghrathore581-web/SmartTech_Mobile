@@ -170,10 +170,13 @@ export const productApi = createResourceApi('/products');
 export const customerApi = createResourceApi('/customers');
 export const supplierApi = createResourceApi('/suppliers');
 
-export const purchaseApi = createResourceApi('/purchases', {
-  canUpdate: false,
-  canDelete: false
-});
+export const purchaseApi = {
+  ...createResourceApi('/purchases', {
+    canUpdate: true,
+    canDelete: false
+  }),
+  cancel: (id) => apiClient.patch(`/purchases/${id}/cancel`)
+};
 
 export const purchaseReturnApi = createResourceApi('/purchase-returns', {
   canUpdate: false,
