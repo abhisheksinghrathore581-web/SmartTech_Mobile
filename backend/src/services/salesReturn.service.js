@@ -249,7 +249,11 @@ async function listSalesReturns(tenantId, query = {}) {
 
   const [items, total] = await Promise.all([
     SalesReturn.find(filter)
-      .populate('salesId', 'invoiceNumber customerId')
+      .populate({
+        path: 'salesId',
+        select: 'invoiceNumber customerId',
+        populate: { path: 'customerId', select: 'name state' }
+      })
       .sort(sort)
       .skip(skip)
       .limit(limit)
@@ -257,12 +261,23 @@ async function listSalesReturns(tenantId, query = {}) {
     SalesReturn.countDocuments(filter)
   ]);
 
-  return { items, meta: buildPaginationMeta(total, page, limit) };
+  const enrichedItems = items.map((ret) => ({
+    ...ret,
+    invoiceNumber: ret.salesId?.invoiceNumber || '',
+    customerName: ret.salesId?.customerId?.name || '',
+    customerState: ret.salesId?.customerId?.state || ''
+  }));
+
+  return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
 
 async function getSalesReturnById(tenantId, returnId) {
   const doc = await findTenantRecord(SalesReturn, returnId, tenantId, { label: 'SalesReturn' });
-  await doc.populate('salesId', 'invoiceNumber customerId');
+  await doc.populate({
+    path: 'salesId',
+    select: 'invoiceNumber customerId',
+    populate: { path: 'customerId', select: 'name state' }
+  });
   const items = await SalesReturnItem.find({ salesReturnId: doc._id })
     .populate({
       path: 'salesItemId',
@@ -272,6 +287,8 @@ async function getSalesReturnById(tenantId, returnId) {
 
   return {
     ...doc.toObject(),
+    invoiceNumber: doc.salesId?.invoiceNumber || '',
+    customerName: doc.salesId?.customerId?.name || '',
     items
   };
 }

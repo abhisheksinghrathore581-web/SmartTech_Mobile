@@ -1,6 +1,10 @@
 const Sales = require('../models/sales.model');
 const SalesItem = require('../models/salesItem.model');
 const SalesItemIMEI = require('../models/salesItemIMEI.model');
+const SalesReturn = require('../models/salesReturn.model');
+const SalesReturnItem = require('../models/salesReturnItem.model');
+const PaymentAllocation = require('../models/paymentAllocation.model');
+const ServiceJob = require('../models/serviceJob.model');
 const Customer = require('../models/customer.model');
 const Product = require('../models/product.model');
 const { runInTransaction } = require('../config/database.config');
@@ -10,6 +14,10 @@ const { parsePagination, buildPaginationMeta } = require('../utils/pagination.ut
 const { resolveImeiInTenant } = require('./imei.service');
 const { recordStockMovement } = require('./inventory.service');
 const { recordAuditLog } = require('./auditLog.service');
+
+function round2(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
 
 function computeLineAmounts(item) {
   const quantity = Number(item.quantity);
@@ -31,6 +39,220 @@ function resolvePaymentStatus(grandTotal, paidAmount) {
   return 'partial';
 }
 
+async function prepareSalesItems(tenantId, items, status, session = null) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new ApiError(400, 'Sale must include at least one item.');
+  }
+
+  let subtotal = 0;
+  let totalTax = 0;
+  const preparedItems = [];
+  const seenImeiIds = new Set();
+
+  for (const rawItem of items) {
+    const product = await findTenantRecord(Product, rawItem.productId, tenantId, {
+      label: 'Product',
+      session
+    });
+
+    const quantity = Number(rawItem.quantity);
+    if (status === 'completed' && product.currentStock < quantity) {
+      throw new ApiError(
+        400,
+        `Insufficient stock for "${product.name}". Available: ${product.currentStock}, requested: ${quantity}.`
+      );
+    }
+
+    const imeiDocs = [];
+    if (product.trackImei && status === 'completed') {
+      const imeiIds = Array.isArray(rawItem.imeiIds) ? rawItem.imeiIds : [];
+      if (imeiIds.length !== quantity) {
+        throw new ApiError(
+          400,
+          `IMEI-tracked product "${product.name}" requires exactly ${quantity} IMEI IDs.`
+        );
+      }
+
+      for (const imeiId of imeiIds) {
+        const idStr = String(imeiId);
+        if (seenImeiIds.has(idStr)) {
+          throw new ApiError(400, 'Duplicate IMEI ID provided in the same sale.');
+        }
+        seenImeiIds.add(idStr);
+
+        const { imei, purchaseItem } = await resolveImeiInTenant(tenantId, imeiId, session);
+        if (String(purchaseItem.productId) !== String(product._id)) {
+          throw new ApiError(400, `IMEI ${imei.imeiNumber} does not belong to product "${product.name}".`);
+        }
+        if (imei.status !== 'in_stock') {
+          throw new ApiError(409, `IMEI ${imei.imeiNumber} is "${imei.status}" and unavailable for sale.`);
+        }
+
+        imeiDocs.push(imei);
+      }
+    }
+
+    const gstRate = rawItem.gstRate !== undefined ? rawItem.gstRate : product.gstRate;
+    const calc = computeLineAmounts({ ...rawItem, gstRate });
+    subtotal += calc.taxableAmount;
+    totalTax += calc.taxAmount;
+
+    preparedItems.push({ product, calc, imeiDocs });
+  }
+
+  return {
+    preparedItems,
+    subtotal: Number(subtotal.toFixed(2)),
+    totalTax: Number(totalTax.toFixed(2))
+  };
+}
+
+async function persistSalesItems({ tenantId, userId, sale, preparedItems, status, session }) {
+  const createdItems = [];
+
+  for (const entry of preparedItems) {
+    const [salesItem] = await SalesItem.create(
+      [
+        {
+          salesId: sale._id,
+          productId: entry.product._id,
+          quantity: entry.calc.quantity,
+          unitPrice: entry.calc.unitPrice,
+          discount: entry.calc.discount,
+          gstRate: entry.calc.gstRate,
+          taxableAmount: entry.calc.taxableAmount,
+          taxAmount: entry.calc.taxAmount,
+          totalAmount: entry.calc.totalAmount
+        }
+      ],
+      { session }
+    );
+
+    const linkedImeis = [];
+    if (status === 'completed') {
+      const nextStock = entry.product.currentStock - entry.calc.quantity;
+      entry.product.currentStock = nextStock;
+      await entry.product.save({ session });
+
+      if (entry.imeiDocs.length > 0) {
+        let runningBalance = nextStock + entry.imeiDocs.length;
+        for (const imeiDoc of entry.imeiDocs) {
+          imeiDoc.status = 'sold';
+          await imeiDoc.save({ session });
+
+          const [link] = await SalesItemIMEI.create(
+            [{ salesItemId: salesItem._id, imeiId: imeiDoc._id }],
+            { session }
+          );
+          linkedImeis.push(link);
+
+          runningBalance -= 1;
+          await recordStockMovement({
+            tenantId,
+            productId: entry.product._id,
+            imeiId: imeiDoc._id,
+            userId,
+            referenceType: 'Sales',
+            referenceId: sale._id,
+            movementType: 'sale_out',
+            quantityIn: 0,
+            quantityOut: 1,
+            balanceAfter: runningBalance,
+            movementDate: sale.invoiceDate,
+            session
+          });
+        }
+      } else {
+        await recordStockMovement({
+          tenantId,
+          productId: entry.product._id,
+          imeiId: null,
+          userId,
+          referenceType: 'Sales',
+          referenceId: sale._id,
+          movementType: 'sale_out',
+          quantityIn: 0,
+          quantityOut: entry.calc.quantity,
+          balanceAfter: nextStock,
+          movementDate: sale.invoiceDate,
+          session
+        });
+      }
+    }
+
+    createdItems.push({
+      ...salesItem.toObject(),
+      imeis: linkedImeis
+    });
+  }
+
+  return createdItems;
+}
+
+async function computeSalesMetaMaps(tenantId, saleIds) {
+  if (!saleIds.length) {
+    return { returnedBySaleId: new Map(), modeBySaleId: new Map() };
+  }
+
+  const [salesReturns, allocations] = await Promise.all([
+    SalesReturn.find({
+      tenantId,
+      salesId: { $in: saleIds },
+      status: { $ne: 'cancelled' }
+    }).lean(),
+    PaymentAllocation.find({
+      invoiceType: 'Sales',
+      invoiceId: { $in: saleIds }
+    })
+      .populate('paymentId', 'paymentMode status')
+      .sort({ createdAt: -1 })
+      .lean()
+  ]);
+
+  const returnedBySaleId = new Map();
+  for (const sr of salesReturns) {
+    const key = String(sr.salesId);
+    returnedBySaleId.set(key, round2((returnedBySaleId.get(key) || 0) + sr.grandTotal));
+  }
+
+  const modeBySaleId = new Map();
+  for (const alloc of allocations) {
+    const key = String(alloc.invoiceId);
+    if (!modeBySaleId.has(key) && alloc.paymentId?.status === 'completed') {
+      modeBySaleId.set(key, alloc.paymentId.paymentMode);
+    }
+  }
+
+  return { returnedBySaleId, modeBySaleId };
+}
+
+function attachSaleSummary(sale, returnedAmount, paymentMode) {
+  const isInactive = ['cancelled', 'draft'].includes(sale.status);
+  const netDue = Math.max(0, round2((sale.grandTotal || 0) - returnedAmount));
+  const netBalanceAmount = isInactive
+    ? 0
+    : Math.max(0, round2(netDue - (Number(sale.paidAmount) || 0)));
+
+  let payLabel = 'Unpaid';
+  if (sale.status === 'draft') payLabel = 'Draft';
+  else if (sale.status === 'cancelled') payLabel = 'Cancelled';
+  else if (sale.status === 'returned' || (netDue === 0 && returnedAmount > 0)) payLabel = 'Returned';
+  else if (netBalanceAmount <= 0) payLabel = 'Paid';
+  else if ((Number(sale.paidAmount) || 0) > 0) payLabel = 'Partial';
+
+  return {
+    ...sale,
+    customerName: sale.customerId?.name || 'Walk-in Customer',
+    customerPhone: sale.customerId?.phone || '',
+    customerState: sale.customerId?.state || '',
+    customerGstin: sale.customerId?.gstin || '',
+    returnedAmount: round2(returnedAmount),
+    netBalanceAmount,
+    payLabel,
+    paymentMode: paymentMode || null
+  };
+}
+
 async function createSale(tenantId, userId, data) {
   return runInTransaction(async (session) => {
     const customer = await findTenantRecord(Customer, data.customerId, tenantId, {
@@ -38,77 +260,16 @@ async function createSale(tenantId, userId, data) {
       session
     });
 
-    if (!Array.isArray(data.items) || data.items.length === 0) {
-      throw new ApiError(400, 'Sale must include at least one item.');
-    }
-
     const status = data.status || 'completed';
     if (status === 'returned' || status === 'partially_returned') {
       throw new ApiError(400, 'New sale cannot be created in a returned status.');
     }
 
-    let subtotal = 0;
-    let totalTax = 0;
-    const preparedItems = [];
-    const seenImeiIds = new Set();
-
-    for (const rawItem of data.items) {
-      const product = await findTenantRecord(Product, rawItem.productId, tenantId, {
-        label: 'Product',
-        session
-      });
-
-      const quantity = Number(rawItem.quantity);
-      if (status === 'completed' && product.currentStock < quantity) {
-        throw new ApiError(
-          400,
-          `Insufficient stock for "${product.name}". Available: ${product.currentStock}, requested: ${quantity}.`
-        );
-      }
-
-      const imeiDocs = [];
-      if (product.trackImei && status === 'completed') {
-        const imeiIds = Array.isArray(rawItem.imeiIds) ? rawItem.imeiIds : [];
-        if (imeiIds.length !== quantity) {
-          throw new ApiError(
-            400,
-            `IMEI-tracked product "${product.name}" requires exactly ${quantity} IMEI IDs.`
-          );
-        }
-
-        for (const imeiId of imeiIds) {
-          const idStr = String(imeiId);
-          if (seenImeiIds.has(idStr)) {
-            throw new ApiError(400, 'Duplicate IMEI ID provided in the same sale.');
-          }
-          seenImeiIds.add(idStr);
-
-          const { imei, purchaseItem } = await resolveImeiInTenant(tenantId, imeiId, session);
-          if (String(purchaseItem.productId) !== String(product._id)) {
-            throw new ApiError(400, `IMEI ${imei.imeiNumber} does not belong to product "${product.name}".`);
-          }
-          if (imei.status !== 'in_stock') {
-            throw new ApiError(409, `IMEI ${imei.imeiNumber} is "${imei.status}" and unavailable for sale.`);
-          }
-
-          imeiDocs.push(imei);
-        }
-      }
-
-      const gstRate = rawItem.gstRate !== undefined ? rawItem.gstRate : product.gstRate;
-      const calc = computeLineAmounts({ ...rawItem, gstRate });
-      subtotal += calc.taxableAmount;
-      totalTax += calc.taxAmount;
-
-      preparedItems.push({ product, calc, imeiDocs });
-    }
-
+    const { preparedItems, subtotal, totalTax } = await prepareSalesItems(tenantId, data.items, status, session);
     const headerDiscount = Number(data.discount || 0);
-    subtotal = Number(subtotal.toFixed(2));
-    totalTax = Number(totalTax.toFixed(2));
     const grandTotal = Math.max(0, Number((subtotal + totalTax - headerDiscount).toFixed(2)));
-    const paidAmount = Math.min(grandTotal, Math.max(0, Number(data.paidAmount || 0)));
-    const balanceAmount = Number((grandTotal - paidAmount).toFixed(2));
+    const paidAmount = status === 'draft' ? 0 : Math.min(grandTotal, Math.max(0, Number(data.paidAmount || 0)));
+    const balanceAmount = status === 'draft' ? grandTotal : Number((grandTotal - paidAmount).toFixed(2));
     const paymentStatus = resolvePaymentStatus(grandTotal, paidAmount);
 
     const [sale] = await Sales.create(
@@ -132,89 +293,21 @@ async function createSale(tenantId, userId, data) {
       { session }
     );
 
-    const createdItems = [];
-    for (const entry of preparedItems) {
-      const [salesItem] = await SalesItem.create(
-        [
-          {
-            salesId: sale._id,
-            productId: entry.product._id,
-            quantity: entry.calc.quantity,
-            unitPrice: entry.calc.unitPrice,
-            discount: entry.calc.discount,
-            gstRate: entry.calc.gstRate,
-            taxableAmount: entry.calc.taxableAmount,
-            taxAmount: entry.calc.taxAmount,
-            totalAmount: entry.calc.totalAmount
-          }
-        ],
-        { session }
-      );
-
-      const linkedImeis = [];
-      if (status === 'completed') {
-        const nextStock = entry.product.currentStock - entry.calc.quantity;
-        entry.product.currentStock = nextStock;
-        await entry.product.save({ session });
-
-        if (entry.imeiDocs.length > 0) {
-          let runningBalance = nextStock + entry.imeiDocs.length;
-          for (const imeiDoc of entry.imeiDocs) {
-            imeiDoc.status = 'sold';
-            await imeiDoc.save({ session });
-
-            const [link] = await SalesItemIMEI.create(
-              [{ salesItemId: salesItem._id, imeiId: imeiDoc._id }],
-              { session }
-            );
-            linkedImeis.push(link);
-
-            runningBalance -= 1;
-            await recordStockMovement({
-              tenantId,
-              productId: entry.product._id,
-              imeiId: imeiDoc._id,
-              userId,
-              referenceType: 'Sales',
-              referenceId: sale._id,
-              movementType: 'sale_out',
-              quantityIn: 0,
-              quantityOut: 1,
-              balanceAfter: runningBalance,
-              movementDate: sale.invoiceDate,
-              session
-            });
-          }
-        } else {
-          await recordStockMovement({
-            tenantId,
-            productId: entry.product._id,
-            imeiId: null,
-            userId,
-            referenceType: 'Sales',
-            referenceId: sale._id,
-            movementType: 'sale_out',
-            quantityIn: 0,
-            quantityOut: entry.calc.quantity,
-            balanceAfter: nextStock,
-            movementDate: sale.invoiceDate,
-            session
-          });
-        }
-      }
-
-      createdItems.push({
-        ...salesItem.toObject(),
-        imeis: linkedImeis
-      });
-    }
+    const createdItems = await persistSalesItems({
+      tenantId,
+      userId,
+      sale,
+      preparedItems,
+      status,
+      session
+    });
 
     await recordAuditLog({
       tenantId,
       userId,
       action: 'CREATE',
       module: 'sales',
-      description: `Created sale invoice ${sale.invoiceNumber} (Total: ${sale.grandTotal})`,
+      description: `Created sale invoice ${sale.invoiceNumber} (Total: ${sale.grandTotal}, Status: ${sale.status})`,
       session
     });
 
@@ -222,6 +315,213 @@ async function createSale(tenantId, userId, data) {
       ...sale.toObject(),
       items: createdItems
     };
+  });
+}
+
+async function updateSale(tenantId, userId, salesId, data) {
+  return runInTransaction(async (session) => {
+    const sale = await findTenantRecord(Sales, salesId, tenantId, {
+      label: 'Sales',
+      session
+    });
+
+    if (sale.status !== 'draft') {
+      throw new ApiError(400, 'Only draft invoices can be edited.');
+    }
+
+    const nextStatus = data.status || sale.status;
+    if (!['draft', 'completed'].includes(nextStatus)) {
+      throw new ApiError(400, 'Draft sale status can only be set to draft or completed.');
+    }
+
+    if (data.customerId) {
+      await findTenantRecord(Customer, data.customerId, tenantId, { label: 'Customer', session });
+      sale.customerId = data.customerId;
+    }
+    if (data.invoiceNumber !== undefined) sale.invoiceNumber = data.invoiceNumber;
+    if (data.invoiceDate !== undefined) sale.invoiceDate = data.invoiceDate;
+
+    let rawItems = data.items;
+    if (!Array.isArray(rawItems)) {
+      const existingItems = await SalesItem.find({ salesId: sale._id }).session(session || null).lean();
+      rawItems = existingItems.map((it) => ({
+        productId: it.productId,
+        quantity: it.quantity,
+        unitPrice: it.unitPrice,
+        discount: it.discount,
+        gstRate: it.gstRate,
+        imeiIds: (data.imeiIdsByProduct && data.imeiIdsByProduct[String(it.productId)]) || []
+      }));
+    }
+
+    const { preparedItems, subtotal, totalTax } = await prepareSalesItems(tenantId, rawItems, nextStatus, session);
+    const headerDiscount = data.discount !== undefined ? Number(data.discount) : sale.discount;
+    const grandTotal = Math.max(0, Number((subtotal + totalTax - headerDiscount).toFixed(2)));
+    const paidAmount = nextStatus === 'draft'
+      ? 0
+      : Math.min(grandTotal, Math.max(0, Number(data.paidAmount ?? sale.paidAmount ?? 0)));
+    const balanceAmount = nextStatus === 'draft' ? grandTotal : Number((grandTotal - paidAmount).toFixed(2));
+
+    sale.subtotal = subtotal;
+    sale.discount = headerDiscount;
+    sale.taxAmount = totalTax;
+    sale.grandTotal = grandTotal;
+    sale.paidAmount = paidAmount;
+    sale.balanceAmount = balanceAmount;
+    sale.paymentStatus = resolvePaymentStatus(grandTotal, paidAmount);
+    sale.status = nextStatus;
+    await sale.save({ session });
+
+    await SalesItem.deleteMany({ salesId: sale._id }).session(session || null);
+    const createdItems = await persistSalesItems({
+      tenantId,
+      userId,
+      sale,
+      preparedItems,
+      status: nextStatus,
+      session
+    });
+
+    await recordAuditLog({
+      tenantId,
+      userId,
+      action: 'UPDATE',
+      module: 'sales',
+      description: `Updated sale invoice ${sale.invoiceNumber} (Status: ${sale.status})`,
+      session
+    });
+
+    return {
+      ...sale.toObject(),
+      items: createdItems
+    };
+  });
+}
+
+async function cancelSale(tenantId, userId, salesId) {
+  return runInTransaction(async (session) => {
+    const sale = await findTenantRecord(Sales, salesId, tenantId, {
+      label: 'Sales',
+      session
+    });
+
+    if (sale.status === 'cancelled') {
+      throw new ApiError(400, 'Invoice is already cancelled.');
+    }
+
+    if (['partially_returned', 'returned'].includes(sale.status)) {
+      throw new ApiError(409, 'Cannot cancel an invoice that already has sales returns.');
+    }
+
+    const [returnCount, allocationCount] = await Promise.all([
+      SalesReturn.countDocuments({
+        tenantId,
+        salesId: sale._id,
+        status: { $ne: 'cancelled' }
+      }).session(session || null),
+      PaymentAllocation.countDocuments({
+        invoiceType: 'Sales',
+        invoiceId: sale._id
+      }).session(session || null)
+    ]);
+
+    if (returnCount > 0 || allocationCount > 0) {
+      throw new ApiError(409, 'Cannot cancel an invoice with existing returns or allocated payments.');
+    }
+
+    if (sale.status === 'completed') {
+      const items = await SalesItem.find({ salesId: sale._id }).session(session || null);
+      for (const item of items) {
+        const product = await findTenantRecord(Product, item.productId, tenantId, {
+          label: 'Product',
+          session
+        });
+
+        const links = await SalesItemIMEI.find({ salesItemId: item._id }).session(session || null);
+        const imeiDocs = [];
+        for (const link of links) {
+          const { imei } = await resolveImeiInTenant(tenantId, link.imeiId, session);
+          if (imei.status !== 'sold') {
+            throw new ApiError(
+              409,
+              `Cannot cancel invoice because IMEI ${imei.imeiNumber} is currently "${imei.status}".`
+            );
+          }
+          const openServiceJobs = await ServiceJob.countDocuments({
+            tenantId,
+            imeiId: imei._id,
+            status: { $nin: ['delivered', 'cancelled'] }
+          }).session(session || null);
+          if (openServiceJobs > 0) {
+            throw new ApiError(
+              409,
+              `Cannot cancel invoice because IMEI ${imei.imeiNumber} has an open service job.`
+            );
+          }
+          imeiDocs.push(imei);
+        }
+
+        const nextStock = product.currentStock + item.quantity;
+        product.currentStock = nextStock;
+        await product.save({ session });
+
+        if (imeiDocs.length > 0) {
+          let runningBalance = nextStock - imeiDocs.length;
+          for (const imeiDoc of imeiDocs) {
+            imeiDoc.status = 'in_stock';
+            await imeiDoc.save({ session });
+
+            runningBalance += 1;
+            await recordStockMovement({
+              tenantId,
+              productId: product._id,
+              imeiId: imeiDoc._id,
+              userId,
+              referenceType: 'Sales',
+              referenceId: sale._id,
+              movementType: 'sales_return_in',
+              quantityIn: 1,
+              quantityOut: 0,
+              balanceAfter: runningBalance,
+              movementDate: new Date(),
+              session
+            });
+          }
+        } else {
+          await recordStockMovement({
+            tenantId,
+            productId: product._id,
+            imeiId: null,
+            userId,
+            referenceType: 'Sales',
+            referenceId: sale._id,
+            movementType: 'sales_return_in',
+            quantityIn: item.quantity,
+            quantityOut: 0,
+            balanceAfter: nextStock,
+            movementDate: new Date(),
+            session
+          });
+        }
+      }
+    }
+
+    sale.status = 'cancelled';
+    sale.paidAmount = 0;
+    sale.balanceAmount = 0;
+    sale.paymentStatus = 'unpaid';
+    await sale.save({ session });
+
+    await recordAuditLog({
+      tenantId,
+      userId,
+      action: 'CANCEL',
+      module: 'sales',
+      description: `Cancelled sale invoice ${sale.invoiceNumber}`,
+      session
+    });
+
+    return sale.toObject();
   });
 }
 
@@ -234,7 +534,7 @@ async function listSales(tenantId, query = {}) {
 
   const [items, total] = await Promise.all([
     Sales.find(filter)
-      .populate('customerId', 'name phone customerType')
+      .populate('customerId', 'name phone email gstin state address customerType')
       .sort(sort)
       .skip(skip)
       .limit(limit)
@@ -242,24 +542,55 @@ async function listSales(tenantId, query = {}) {
     Sales.countDocuments(filter)
   ]);
 
-  return { items, meta: buildPaginationMeta(total, page, limit) };
+  const { returnedBySaleId, modeBySaleId } = await computeSalesMetaMaps(
+    tenantId,
+    items.map((s) => s._id)
+  );
+
+  const enrichedItems = items.map((s) =>
+    attachSaleSummary(
+      s,
+      returnedBySaleId.get(String(s._id)) || 0,
+      modeBySaleId.get(String(s._id))
+    )
+  );
+
+  return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
 
 async function getSaleById(tenantId, salesId) {
   const sale = await findTenantRecord(Sales, salesId, tenantId, { label: 'Sales' });
   await sale.populate([
-    { path: 'customerId', select: 'name phone email gstin' },
+    { path: 'customerId', select: 'name phone email gstin state address customerType' },
     { path: 'userId', select: 'email' }
   ]);
 
   const items = await SalesItem.find({ salesId: sale._id })
-    .populate('productId', 'name sku variant trackImei')
+    .populate('productId', 'name sku variant hsn trackImei')
     .lean();
 
   const itemIds = items.map((i) => i._id);
-  const imeiLinks = await SalesItemIMEI.find({ salesItemId: { $in: itemIds } })
-    .populate('imeiId', 'imeiNumber serialNumber status')
-    .lean();
+  const [imeiLinks, priorReturnIds, metaMaps] = await Promise.all([
+    SalesItemIMEI.find({ salesItemId: { $in: itemIds } })
+      .populate('imeiId', 'imeiNumber serialNumber status')
+      .lean(),
+    SalesReturn.find({
+      tenantId,
+      salesId: sale._id,
+      status: { $ne: 'cancelled' }
+    }).distinct('_id'),
+    computeSalesMetaMaps(tenantId, [sale._id])
+  ]);
+
+  const priorReturnItems = priorReturnIds.length > 0
+    ? await SalesReturnItem.find({ salesReturnId: { $in: priorReturnIds } }).lean()
+    : [];
+
+  const returnedQtyByItemId = new Map();
+  for (const rItem of priorReturnItems) {
+    const key = String(rItem.salesItemId);
+    returnedQtyByItemId.set(key, (returnedQtyByItemId.get(key) || 0) + rItem.quantity);
+  }
 
   const imeisByItem = new Map();
   for (const link of imeiLinks) {
@@ -268,17 +599,31 @@ async function getSaleById(tenantId, salesId) {
     imeisByItem.get(key).push(link.imeiId);
   }
 
+  const saleObj = sale.toObject();
+  const enrichedSummary = attachSaleSummary(
+    saleObj,
+    metaMaps.returnedBySaleId.get(String(sale._id)) || 0,
+    metaMaps.modeBySaleId.get(String(sale._id))
+  );
+
   return {
-    ...sale.toObject(),
-    items: items.map((item) => ({
-      ...item,
-      imeis: imeisByItem.get(String(item._id)) || []
-    }))
+    ...enrichedSummary,
+    items: items.map((item) => {
+      const returnedQuantity = returnedQtyByItemId.get(String(item._id)) || 0;
+      return {
+        ...item,
+        returnedQuantity,
+        remainingQuantity: Math.max(0, item.quantity - returnedQuantity),
+        imeis: imeisByItem.get(String(item._id)) || []
+      };
+    })
   };
 }
 
 module.exports = {
   createSale,
+  updateSale,
+  cancelSale,
   listSales,
   getSaleById,
   resolvePaymentStatus

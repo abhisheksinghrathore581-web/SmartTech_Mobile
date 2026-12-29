@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Search,
@@ -10,15 +10,11 @@ import {
   Ban,
   CheckCircle2,
   UserPlus,
+  RefreshCw,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import {
-  getInvoicePaymentStatus,
-  getInvoiceTotals,
-  getProductLiveStock,
-  getReturnTotals,
-} from '../../services/erpCalculations';
-import { formatDate, formatINR, INDIAN_STATES, todayISO } from '../../utils/format';
+import { api } from '../../services/api';
+import { formatDate, formatINR, INDIAN_STATES, round2, todayISO } from '../../utils/format';
 import { calculateDocumentTotals } from '../../utils/gst';
 import { downloadInvoicePDF } from '../../utils/pdfInvoice';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -27,88 +23,373 @@ import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
 import { InvoicePreviewModal } from '../../components/invoice/InvoicePreview';
 
-function emptyDraft(settings, defaultCustomer) {
+const PAYMENT_MODES = [
+  { value: 'upi', label: 'UPI' },
+  { value: 'cash', label: 'Cash' },
+  { value: 'card', label: 'Card' },
+  { value: 'bank_transfer', label: 'Bank Transfer' },
+  { value: 'cheque', label: 'Cheque' },
+];
+
+const PAYMENT_MODE_LABELS = {
+  upi: 'UPI',
+  cash: 'Cash',
+  card: 'Card',
+  bank_transfer: 'Bank Transfer',
+  cheque: 'Cheque',
+  other: 'Other',
+};
+
+const CUSTOMER_TYPE_LABELS = {
+  retail: 'Retail',
+  b2b: 'B2B',
+  wholesale: 'Wholesale',
+  walkin: 'Walk-in',
+};
+
+function extractApiError(err, fallback = 'Operation failed.') {
+  if (Array.isArray(err?.errors) && err.errors.length > 0) {
+    return err.errors.map((e) => e.message).join(' ');
+  }
+  return err?.message || fallback;
+}
+
+function nextDocNumber(prefix, list, field) {
+  const regex = /(\d+)$/;
+  let max = 0;
+  for (const item of list) {
+    const val = String(item[field] || '');
+    const m = val.match(regex);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `${prefix}${String(max + 1).padStart(3, '0')}`;
+}
+
+function getStateCodeByName(stateName, fallback = '24') {
+  if (!stateName) return fallback;
+  const matched = INDIAN_STATES.find(
+    (s) => s.name.toLowerCase() === String(stateName).trim().toLowerCase()
+  );
+  return matched?.code || fallback;
+}
+
+async function fetchAllPages(resourceApi, baseParams = {}) {
+  const firstRes = await resourceApi.list({ limit: 100, page: 1, ...baseParams });
+  const rows = Array.isArray(firstRes?.data) ? [...firstRes.data] : [];
+  const totalPages = firstRes?.meta?.totalPages || 1;
+  if (totalPages > 1) {
+    const restResponses = await Promise.all(
+      Array.from({ length: totalPages - 1 }, (_, idx) =>
+        resourceApi.list({ limit: 100, page: idx + 2, ...baseParams })
+      )
+    );
+    for (const res of restResponses) {
+      if (Array.isArray(res?.data)) {
+        rows.push(...res.data);
+      }
+    }
+  }
+  return rows;
+}
+
+function emptyDraft(defaultCustomer, defaultStateCode = '24', invoiceNumber = '') {
   return {
     id: null,
-    invoiceNumber: '',
+    invoiceNumber,
     date: todayISO(),
-    customerId: defaultCustomer?.id || 'cus_walkin',
-    placeOfSupplyStateCode: defaultCustomer?.stateCode || settings.stateCode || '08',
-    paymentMode: 'UPI',
+    customerId: defaultCustomer?.id || '',
+    placeOfSupplyStateCode: getStateCodeByName(defaultCustomer?.state, defaultStateCode),
+    paymentMode: 'upi',
     extraDiscount: 0,
     initialPaid: '',
-    paymentRef: '',
     notes: '',
     items: [],
   };
 }
 
+function mapSaleDetailToPreview(sale, shopSettings) {
+  const customerObj = sale.customerId && typeof sale.customerId === 'object' ? sale.customerId : null;
+  const customerStateCode = getStateCodeByName(customerObj?.state || sale.customerState, shopSettings.stateCode);
+  const itemsForCalc = (sale.items || []).map((it) => ({
+    productId: String(it.productId?._id || it.productId || ''),
+    productName: it.productId?.name || 'Product',
+    variant: it.productId?.variant || '',
+    hsnCode: it.productId?.hsn || '8517',
+    qty: Number(it.quantity) || 1,
+    unitPrice: Number(it.unitPrice) || 0,
+    discount: Number(it.discount) || 0,
+    gstRate: Number(it.gstRate ?? 18),
+    trackImei: Boolean(it.productId?.trackImei),
+    imeis: (it.imeis || []).map((im) => im?.imeiNumber || im).filter(Boolean),
+  }));
+
+  const totals = calculateDocumentTotals(
+    itemsForCalc,
+    shopSettings.stateCode,
+    customerStateCode,
+    sale.discount || 0
+  );
+  // Ensure grandTotal aligns if backend already persisted decimal-precise total
+  if (typeof sale.grandTotal === 'number') {
+    totals.grandTotal = round2(sale.grandTotal);
+  }
+
+  const paidAmount = Number(sale.paidAmount) || 0;
+  const returnedAmount = Number(sale.returnedAmount) || 0;
+  const balanceAmount =
+    sale.netBalanceAmount !== undefined
+      ? Number(sale.netBalanceAmount)
+      : Math.max(0, round2(Math.max(0, totals.grandTotal - returnedAmount) - paidAmount));
+
+  return {
+    invoice: {
+      ...sale,
+      id: String(sale._id || sale.id),
+      date: sale.invoiceDate ? String(sale.invoiceDate).slice(0, 10) : todayISO(),
+      status: sale.status === 'completed' ? 'confirmed' : sale.status,
+      paymentMode: PAYMENT_MODE_LABELS[sale.paymentMode] || sale.paymentMode || 'Manual',
+      placeOfSupplyStateCode: customerStateCode,
+      customerName: customerObj?.name || sale.customerName || 'Walk-in Customer',
+      customerPhone: customerObj?.phone || sale.customerPhone || '',
+    },
+    customer: customerObj
+      ? {
+          ...customerObj,
+          id: String(customerObj._id),
+          stateCode: customerStateCode,
+        }
+      : null,
+    totals,
+    paidAmount,
+    balanceAmount,
+    isUnsaved: false,
+  };
+}
+
 export function SalesPage() {
-  const {
-    state,
-    moduleSubIntent,
-    clearIntent,
-    can,
-    saveSale,
-    cancelSale,
-    createSalesReturn,
-    saveRecord,
-    requestConfirm,
-    notify,
-  } = useERP();
+  const { state: erpState, moduleSubIntent, clearIntent, can, requestConfirm, notify } = useERP();
 
   const [tab, setTab] = useState('invoices');
+  const [sales, setSales] = useState([]);
+  const [salesReturns, setSalesReturns] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [availableImeis, setAvailableImeis] = useState([]);
+  const [tenantProfile, setTenantProfile] = useState(null);
+  const [tenantSetting, setTenantSetting] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
   const [posSearch, setPosSearch] = useState('');
   const [posCategory, setPosCategory] = useState('all');
-  const [cart, setCart] = useState(() => emptyDraft(state.settings, state.customers[0]));
-  const [previewData, setPreviewData] = useState(null);
-  const [returnInv, setReturnInv] = useState(null);
-  const [returnForm, setReturnForm] = useState({ date: todayISO(), reason: '', restock: true, selectedImeis: {}, qtyMap: {} });
-  const [quickCustOpen, setQuickCustOpen] = useState(false);
-  const [quickCust, setQuickCust] = useState({ name: '', phone: '', gstin: '', city: 'Jaipur', stateCode: '08' });
+  const [cart, setCart] = useState(() => emptyDraft(null, '24', ''));
+  const [savingCart, setSavingCart] = useState(false);
 
-  const enrichedSales = useMemo(
-    () =>
-      state.sales.map((inv) => ({
-        ...inv,
-        payInfo: getInvoicePaymentStatus(inv, state.payments, state.salesReturns, state.settings),
-      })),
-    [state.sales, state.payments, state.salesReturns, state.settings]
+  const [previewData, setPreviewData] = useState(null);
+
+  const [returnInv, setReturnInv] = useState(null);
+  const [returnError, setReturnError] = useState('');
+  const [returnSaving, setReturnSaving] = useState(false);
+  const [returnForm, setReturnForm] = useState({
+    returnNumber: '',
+    date: todayISO(),
+    reason: '',
+    selectedImeis: {},
+    qtyMap: {},
+  });
+
+  const [quickCustOpen, setQuickCustOpen] = useState(false);
+  const [quickCustSaving, setQuickCustSaving] = useState(false);
+  const [quickCust, setQuickCust] = useState({
+    name: '',
+    phone: '',
+    gstin: '',
+    city: '',
+    stateCode: '24',
+  });
+
+  const shopSettings = useMemo(() => {
+    const t = tenantProfile || erpState?.tenant || {};
+    const stateName = t.state || 'Gujarat';
+    const stateCode = getStateCodeByName(stateName, '24');
+    return {
+      shopName: t.businessName || 'SmartTech Mobile',
+      address: t.address || 'Store Counter',
+      city: '',
+      state: stateName,
+      pincode: '',
+      phone: t.phone || '-',
+      email: t.email || '-',
+      gstin: t.gstin || 'Unregistered',
+      pan: '',
+      stateCode,
+      financialYear: '2026-27',
+      invoicePrefix: tenantSetting?.invoicePrefix || 'ST/26-27/',
+      terms: tenantSetting?.invoiceTerms || 'Goods once sold will be replaced/serviced as per brand warranty terms.',
+    };
+  }, [tenantProfile, tenantSetting, erpState?.tenant]);
+
+  const loadSalesData = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [
+        saleRows,
+        returnRows,
+        prodRows,
+        catRows,
+        custRows,
+        imeiRows,
+        tenantRes,
+        settingRes,
+      ] = await Promise.all([
+        fetchAllPages(api.sales),
+        fetchAllPages(api.salesReturns),
+        fetchAllPages(api.products),
+        fetchAllPages(api.categories),
+        fetchAllPages(api.customers),
+        fetchAllPages(api.imeis, { status: 'in_stock' }),
+        api.tenant.get().catch(() => null),
+        api.tenantSettings.get().catch(() => null),
+      ]);
+
+      const normCusts = custRows.map((c) => ({
+        ...c,
+        id: String(c._id),
+        customerType: c.customerType || 'retail',
+        state: c.state || '',
+      }));
+
+      setSales(
+        saleRows.map((s) => ({
+          ...s,
+          id: String(s._id),
+          customerId: String(s.customerId?._id || s.customerId || ''),
+          customerName: s.customerName || s.customerId?.name || 'Walk-in Customer',
+          customerPhone: s.customerPhone || s.customerId?.phone || '',
+          customerState: s.customerState || s.customerId?.state || '',
+          date: s.invoiceDate ? String(s.invoiceDate).slice(0, 10) : '',
+          grandTotal: Number(s.grandTotal || 0),
+          paidAmount: Number(s.paidAmount || 0),
+          returnedAmount: Number(s.returnedAmount || 0),
+          netBalanceAmount: Number(s.netBalanceAmount ?? s.balanceAmount ?? 0),
+          payLabel: s.payLabel || 'Unpaid',
+          paymentMode: s.paymentMode || null,
+        }))
+      );
+
+      setSalesReturns(
+        returnRows.map((sr) => ({
+          ...sr,
+          id: String(sr._id),
+          invoiceNumber: sr.invoiceNumber || sr.salesId?.invoiceNumber || '-',
+          customerName: sr.customerName || sr.salesId?.customerId?.name || '-',
+          date: sr.returnDate ? String(sr.returnDate).slice(0, 10) : '',
+          grandTotal: Number(sr.grandTotal || 0),
+        }))
+      );
+
+      setProducts(
+        prodRows.map((p) => ({
+          ...p,
+          id: String(p._id),
+          categoryId: String(p.categoryId?._id || p.categoryId || ''),
+          hsn: p.hsn || '8517',
+          variant: p.variant || '',
+          sellingPrice: Number(p.sellingPrice ?? 0),
+          gstRate: Number(p.gstRate ?? 18),
+          currentStock: Number(p.currentStock ?? 0),
+          reorderLevel: Number(p.reorderLevel ?? 0),
+          trackImei: Boolean(p.trackImei),
+          isActive: p.isActive !== false,
+        }))
+      );
+
+      setCategories(catRows.map((c) => ({ ...c, id: String(c._id) })));
+      setCustomers(normCusts);
+      setAvailableImeis(
+        imeiRows.map((im) => ({
+          ...im,
+          id: String(im._id),
+          productId: im.productId || String(im.purchaseItemId?.productId?._id || im.purchaseItemId?.productId || ''),
+          imeiNumber: im.imeiNumber || '',
+        }))
+      );
+
+      if (tenantRes?.data) setTenantProfile(tenantRes.data);
+      if (settingRes?.data) setTenantSetting(settingRes.data);
+    } catch (err) {
+      setLoadError(extractApiError(err, 'Failed to load sales & billing data from database.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSalesData();
+  }, [loadSalesData]);
+
+  const startNewPOS = useCallback(
+    (custList = customers, saleList = sales) => {
+      const prefix = shopSettings.invoicePrefix || 'ST/26-27/';
+      setCart(
+        emptyDraft(
+          custList[0] || null,
+          shopSettings.stateCode,
+          nextDocNumber(prefix, saleList, 'invoiceNumber')
+        )
+      );
+      setTab('pos');
+    },
+    [customers, sales, shopSettings.invoicePrefix, shopSettings.stateCode]
+  );
+
+  const openInvoicePreviewById = useCallback(
+    async (saleId) => {
+      try {
+        const res = await api.sales.getById(saleId);
+        if (res?.data) {
+          setPreviewData(mapSaleDetailToPreview(res.data, shopSettings));
+        }
+      } catch (err) {
+        notify(extractApiError(err, 'Failed to load invoice details.'), 'error');
+      }
+    },
+    [shopSettings, notify]
   );
 
   useEffect(() => {
-    if (!moduleSubIntent) return;
+    if (!moduleSubIntent || loading) return;
     if (moduleSubIntent === 'new_pos') {
-      setCart(emptyDraft(state.settings, state.customers[0]));
-      setTab('pos');
+      startNewPOS(customers, sales);
       clearIntent();
     } else if (moduleSubIntent.viewInvoiceId) {
-      const target = state.sales.find((s) => s.id === moduleSubIntent.viewInvoiceId);
-      if (target) openInvoicePreview(target);
+      openInvoicePreviewById(moduleSubIntent.viewInvoiceId);
       clearIntent();
     }
-  }, [moduleSubIntent]);
+  }, [moduleSubIntent, loading, customers, sales, startNewPOS, openInvoicePreviewById, clearIntent]);
 
   const availableImeisByProduct = useMemo(() => {
     const map = new Map();
-    state.imeis.forEach((im) => {
-      if (im.status === 'in_stock') {
+    availableImeis.forEach((im) => {
+      if (im.status === 'in_stock' && im.productId) {
         const arr = map.get(im.productId) || [];
         arr.push(im);
         map.set(im.productId, arr);
       }
     });
     return map;
-  }, [state.imeis]);
+  }, [availableImeis]);
 
   const posCatalog = useMemo(() => {
     const q = posSearch.trim().toLowerCase();
-    return state.products
-      .filter((p) => p.active)
+    return products
+      .filter((p) => p.isActive)
       .filter((p) => posCategory === 'all' || p.categoryId === posCategory)
       .map((p) => ({
         ...p,
-        liveStock: getProductLiveStock(p, state.imeis),
+        liveStock: p.currentStock,
         availImeis: availableImeisByProduct.get(p.id) || [],
       }))
       .filter((p) => {
@@ -117,21 +398,23 @@ export function SalesPage() {
           p.name.toLowerCase().includes(q) ||
           (p.sku || '').toLowerCase().includes(q) ||
           (p.variant || '').toLowerCase().includes(q) ||
-          p.availImeis.some((im) => im.imei.includes(q))
+          p.availImeis.some((im) => im.imeiNumber.includes(q))
         );
       });
-  }, [state.products, state.imeis, availableImeisByProduct, posSearch, posCategory]);
+  }, [products, availableImeisByProduct, posSearch, posCategory]);
 
-  const selectedCustomer = state.customers.find((c) => c.id === cart.customerId);
+  const selectedCustomer = customers.find((c) => c.id === cart.customerId);
+  const selectedCustomerStateCode = getStateCodeByName(selectedCustomer?.state, shopSettings.stateCode);
+
   const cartTotals = useMemo(
     () =>
       calculateDocumentTotals(
         cart.items,
-        state.settings.stateCode,
-        cart.placeOfSupplyStateCode || selectedCustomer?.stateCode || state.settings.stateCode,
+        shopSettings.stateCode,
+        cart.placeOfSupplyStateCode || selectedCustomerStateCode,
         cart.extraDiscount
       ),
-    [cart.items, cart.placeOfSupplyStateCode, cart.extraDiscount, selectedCustomer, state.settings.stateCode]
+    [cart.items, cart.placeOfSupplyStateCode, cart.extraDiscount, selectedCustomerStateCode, shopSettings.stateCode]
   );
 
   const addProductToCart = (prod) => {
@@ -154,7 +437,7 @@ export function SalesPage() {
       }
       if (existingIdx >= 0 && prod.trackImei) {
         const curItem = prev.items[existingIdx];
-        const nextAvail = prod.availImeis.find((im) => !curItem.imeis.includes(im.imei));
+        const nextAvail = prod.availImeis.find((im) => !curItem.imeiIds.includes(im.id));
         if (!nextAvail) {
           notify(`No more in-stock IMEIs available for ${prod.name}.`, 'error');
           return prev;
@@ -162,12 +445,12 @@ export function SalesPage() {
         return {
           ...prev,
           items: prev.items.map((it, i) =>
-            i === existingIdx ? { ...it, qty: it.qty + 1, imeis: [...it.imeis, nextAvail.imei] } : it
+            i === existingIdx ? { ...it, qty: it.qty + 1, imeiIds: [...it.imeiIds, nextAvail.id] } : it
           ),
         };
       }
 
-      const firstImei = prod.trackImei ? prod.availImeis[0]?.imei : null;
+      const firstImei = prod.trackImei ? prod.availImeis[0] : null;
       return {
         ...prev,
         items: [
@@ -176,14 +459,14 @@ export function SalesPage() {
             productId: prod.id,
             productName: prod.name,
             variant: prod.variant || '',
-            hsnCode: prod.hsnCode || '8517',
+            hsnCode: prod.hsn || '8517',
             qty: 1,
             unitPrice: prod.sellingPrice || 0,
             discount: 0,
             discountType: 'flat',
             gstRate: prod.gstRate ?? 18,
             trackImei: Boolean(prod.trackImei),
-            imeis: firstImei ? [firstImei] : [],
+            imeiIds: firstImei ? [firstImei.id] : [],
           },
         ],
       };
@@ -198,27 +481,31 @@ export function SalesPage() {
         const next = { ...it, ...patch };
         if (next.trackImei && patch.qty !== undefined) {
           const targetLen = Math.max(1, Number(patch.qty) || 1);
-          const cur = [...(next.imeis || [])];
+          const cur = [...(next.imeiIds || [])];
           while (cur.length < targetLen) cur.push('');
-          next.imeis = cur.slice(0, targetLen);
+          next.imeiIds = cur.slice(0, targetLen);
         }
         return next;
       }),
     }));
   };
 
-  const openInvoicePreview = (inv) => {
-    const customer = state.customers.find((c) => c.id === inv.customerId);
-    const totals = getInvoiceTotals(inv, state.settings);
-    const payInfo = getInvoicePaymentStatus(inv, state.payments, state.salesReturns, state.settings);
-    setPreviewData({
-      invoice: inv,
-      customer,
-      totals,
-      paidAmount: payInfo.paid,
-      balanceAmount: payInfo.balance,
-      isUnsaved: false,
-    });
+  const handleDownloadPdf = async (row) => {
+    try {
+      const res = await api.sales.getById(row.id);
+      if (!res?.data) return;
+      const preview = mapSaleDetailToPreview(res.data, shopSettings);
+      downloadInvoicePDF({
+        invoice: preview.invoice,
+        customer: preview.customer,
+        settings: shopSettings,
+        totals: preview.totals,
+        paidAmount: preview.paidAmount,
+        balanceAmount: preview.balanceAmount,
+      });
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to download invoice PDF.'), 'error');
+    }
   };
 
   const previewCurrentCart = () => {
@@ -226,133 +513,399 @@ export function SalesPage() {
       notify('Add at least one item to preview the invoice.', 'error');
       return;
     }
+    const imeiLabelMap = new Map(availableImeis.map((im) => [im.id, im.imeiNumber]));
+    const itemsWithImeiStrings = cart.items.map((it) => ({
+      ...it,
+      imeis: (it.imeiIds || []).map((id) => imeiLabelMap.get(id) || '').filter(Boolean),
+    }));
+    const previewTotals = calculateDocumentTotals(
+      itemsWithImeiStrings,
+      shopSettings.stateCode,
+      cart.placeOfSupplyStateCode || selectedCustomerStateCode,
+      cart.extraDiscount
+    );
     const fakeInv = {
       ...cart,
       invoiceNumber: cart.invoiceNumber || 'DRAFT-PREVIEW',
       customerName: selectedCustomer?.name || 'Walk-in Customer',
       customerPhone: selectedCustomer?.phone || '',
+      paymentMode: PAYMENT_MODE_LABELS[cart.paymentMode] || 'UPI',
       status: 'draft',
     };
-    const paid = cart.initialPaid === '' ? cartTotals.grandTotal : Math.max(0, Number(cart.initialPaid) || 0);
+    const paid = cart.initialPaid === '' ? previewTotals.grandTotal : Math.max(0, Number(cart.initialPaid) || 0);
     setPreviewData({
       invoice: fakeInv,
-      customer: selectedCustomer,
-      totals: cartTotals,
-      paidAmount: Math.min(paid, cartTotals.grandTotal),
-      balanceAmount: Math.max(0, cartTotals.grandTotal - paid),
+      customer: selectedCustomer
+        ? { ...selectedCustomer, stateCode: getStateCodeByName(selectedCustomer.state, shopSettings.stateCode) }
+        : null,
+      totals: previewTotals,
+      paidAmount: Math.min(paid, previewTotals.grandTotal),
+      balanceAmount: Math.max(0, previewTotals.grandTotal - paid),
       isUnsaved: true,
     });
   };
 
-  const submitCart = (targetStatus) => {
-    const initialPaidVal =
-      targetStatus === 'confirmed'
+  const submitCart = async (targetStatus) => {
+    if (!cart.customerId) {
+      notify('Please select or add a customer.', 'error');
+      return;
+    }
+    if (!cart.items.length) {
+      notify('Add at least one item to the bill.', 'error');
+      return;
+    }
+
+    const invoiceNumber =
+      String(cart.invoiceNumber || '').trim().toUpperCase() ||
+      nextDocNumber(shopSettings.invoicePrefix || 'ST/26-27/', sales, 'invoiceNumber');
+
+    if (targetStatus === 'completed') {
+      const seenImeiIds = new Set();
+      for (const it of cart.items) {
+        if (it.trackImei) {
+          const qty = Math.max(1, parseInt(it.qty, 10) || 1);
+          const chosen = (it.imeiIds || []).slice(0, qty).filter(Boolean);
+          if (chosen.length !== qty) {
+            notify(`Select ${qty} in-stock IMEI serial(s) for "${it.productName}".`, 'error');
+            return;
+          }
+          for (const id of chosen) {
+            if (seenImeiIds.has(id)) {
+              notify('Duplicate IMEI selected on the invoice.', 'error');
+              return;
+            }
+            seenImeiIds.add(id);
+          }
+        }
+      }
+    }
+
+    const payload = {
+      customerId: cart.customerId,
+      invoiceNumber,
+      invoiceDate: cart.date || todayISO(),
+      discount: Math.max(0, Number(cart.extraDiscount) || 0),
+      paidAmount: 0,
+      status: targetStatus,
+      items: cart.items.map((it) => {
+        const quantity = Math.max(1, parseInt(it.qty, 10) || 1);
+        return {
+          productId: it.productId,
+          quantity,
+          unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+          discount: Math.max(0, Number(it.discount) || 0),
+          gstRate: Number(it.gstRate ?? 18),
+          imeiIds:
+            targetStatus === 'completed' && it.trackImei
+              ? (it.imeiIds || []).slice(0, quantity).filter(Boolean)
+              : [],
+        };
+      }),
+    };
+
+    const collectedVal =
+      targetStatus === 'completed'
         ? cart.initialPaid === ''
           ? cartTotals.grandTotal
-          : Number(cart.initialPaid) || 0
+          : Math.max(0, Number(cart.initialPaid) || 0)
         : 0;
 
-    const res = saveSale(
-      {
-        ...cart,
-        initialPaid: initialPaidVal,
-      },
-      targetStatus
-    );
+    setSavingCart(true);
+    try {
+      const res = cart.id
+        ? await api.sales.update(cart.id, payload)
+        : await api.sales.create(payload);
+      const savedSale = res?.data;
 
-    if (res.ok) {
-      setCart(emptyDraft(state.settings, state.customers[0]));
-      if (targetStatus === 'confirmed') {
-        const customer = state.customers.find((c) => c.id === res.sale.customerId);
-        const totals = getInvoiceTotals(res.sale, state.settings);
-        const paidAmt = Math.min(initialPaidVal, totals.grandTotal);
-        setPreviewData({
-          invoice: res.sale,
-          customer,
-          totals,
-          paidAmount: paidAmt,
-          balanceAmount: Math.max(0, totals.grandTotal - paidAmt),
-          isUnsaved: false,
-        });
+      if (targetStatus === 'completed' && collectedVal > 0 && savedSale?._id) {
+        const allocAmount = round2(Math.min(collectedVal, Number(savedSale.grandTotal || 0)));
+        if (allocAmount > 0) {
+          try {
+            await api.payments.create({
+              paymentType: 'receipt',
+              partyType: 'Customer',
+              partyId: savedSale.customerId,
+              paymentNumber: `REC-${Date.now().toString(36).toUpperCase()}`,
+              paymentDate: cart.date || todayISO(),
+              amount: round2(collectedVal),
+              paymentMode: cart.paymentMode || 'upi',
+              reference: savedSale.invoiceNumber,
+              notes: cart.notes ? String(cart.notes).trim() : `Receipt against ${savedSale.invoiceNumber}`,
+              status: 'completed',
+              allocations: [
+                {
+                  invoiceType: 'Sales',
+                  invoiceId: savedSale._id,
+                  allocatedAmount: allocAmount,
+                },
+              ],
+            });
+          } catch (payErr) {
+            notify(
+              `Invoice ${savedSale.invoiceNumber} created, but payment receipt failed: ${extractApiError(payErr)}`,
+              'error'
+            );
+          }
+        }
+      }
+
+      notify(
+        targetStatus === 'draft'
+          ? `Draft invoice ${savedSale?.invoiceNumber || ''} saved.`
+          : `Invoice ${savedSale?.invoiceNumber || ''} generated successfully.`,
+        'success'
+      );
+
+      await loadSalesData();
+
+      if (targetStatus === 'completed' && savedSale?._id) {
+        await openInvoicePreviewById(savedSale._id);
+        setCart(emptyDraft(customers[0] || null, shopSettings.stateCode, nextDocNumber(shopSettings.invoicePrefix || 'ST/26-27/', sales, 'invoiceNumber')));
       } else {
         setTab('invoices');
       }
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to save invoice.'), 'error');
+    } finally {
+      setSavingCart(false);
     }
   };
 
-  const loadDraftIntoPOS = (inv) => {
-    setCart({
-      id: inv.id,
-      invoiceNumber: inv.invoiceNumber,
-      date: inv.date,
-      customerId: inv.customerId,
-      placeOfSupplyStateCode: inv.placeOfSupplyStateCode || state.settings.stateCode,
-      paymentMode: inv.paymentMode || 'UPI',
-      extraDiscount: inv.extraDiscount || 0,
-      initialPaid: '',
-      paymentRef: '',
-      notes: inv.notes || '',
-      items: inv.items.map((it) => ({ ...it, imeis: [...(it.imeis || [])] })),
-    });
-    setPreviewData(null);
-    setTab('pos');
+  const loadDraftIntoPOS = async (row) => {
+    try {
+      const res = await api.sales.getById(row.id);
+      const inv = res?.data;
+      if (!inv) return;
+      const custState = inv.customerId?.state || inv.customerState;
+      setCart({
+        id: String(inv._id),
+        invoiceNumber: inv.invoiceNumber,
+        date: inv.invoiceDate ? String(inv.invoiceDate).slice(0, 10) : todayISO(),
+        customerId: String(inv.customerId?._id || inv.customerId || ''),
+        placeOfSupplyStateCode: getStateCodeByName(custState, shopSettings.stateCode),
+        paymentMode: 'upi',
+        extraDiscount: Number(inv.discount) || 0,
+        initialPaid: '',
+        notes: '',
+        items: (inv.items || []).map((it) => {
+          const trackImei = Boolean(it.productId?.trackImei);
+          const qty = Number(it.quantity) || 1;
+          const availForProd = availableImeisByProduct.get(String(it.productId?._id || it.productId)) || [];
+          return {
+            productId: String(it.productId?._id || it.productId || ''),
+            productName: it.productId?.name || 'Product',
+            variant: it.productId?.variant || '',
+            hsnCode: it.productId?.hsn || '8517',
+            qty,
+            unitPrice: Number(it.unitPrice) || 0,
+            discount: Number(it.discount) || 0,
+            discountType: 'flat',
+            gstRate: Number(it.gstRate ?? 18),
+            trackImei,
+            imeiIds: trackImei ? availForProd.slice(0, qty).map((im) => im.id) : [],
+          };
+        }),
+      });
+      setPreviewData(null);
+      setTab('pos');
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to load draft invoice.'), 'error');
+    }
   };
 
-  const handleQuickCustomer = (e) => {
+  const handleConfirmSavedDraftFromPreview = async (draftInv) => {
+    try {
+      const imeiIdsByProduct = {};
+      for (const it of draftInv.items || []) {
+        if (it.productId?.trackImei) {
+          const prodId = String(it.productId._id || it.productId);
+          const qty = Number(it.quantity) || 1;
+          const avail = (availableImeisByProduct.get(prodId) || []).slice(0, qty);
+          if (avail.length < qty) {
+            notify(`Not enough in-stock IMEIs for "${it.productId.name}". Open draft in POS to assign IMEIs.`, 'error');
+            return;
+          }
+          imeiIdsByProduct[prodId] = avail.map((im) => im.id);
+        }
+      }
+      const res = await api.sales.update(draftInv.id, {
+        status: 'completed',
+        paidAmount: 0,
+        imeiIdsByProduct,
+      });
+      const confirmed = res?.data;
+      if (confirmed?._id && confirmed.grandTotal > 0) {
+        await api.payments.create({
+          paymentType: 'receipt',
+          partyType: 'Customer',
+          partyId: confirmed.customerId,
+          paymentNumber: `REC-${Date.now().toString(36).toUpperCase()}`,
+          paymentDate: todayISO(),
+          amount: confirmed.grandTotal,
+          paymentMode: 'upi',
+          reference: confirmed.invoiceNumber,
+          notes: `Payment on confirming ${confirmed.invoiceNumber}`,
+          status: 'completed',
+          allocations: [
+            {
+              invoiceType: 'Sales',
+              invoiceId: confirmed._id,
+              allocatedAmount: confirmed.grandTotal,
+            },
+          ],
+        });
+      }
+      notify(`Draft ${draftInv.invoiceNumber} confirmed.`, 'success');
+      await loadSalesData();
+      await openInvoicePreviewById(draftInv.id);
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to confirm draft invoice.'), 'error');
+    }
+  };
+
+  const handleCancelSale = (row) => {
+    requestConfirm({
+      title: `Cancel ${row.invoiceNumber}?`,
+      message:
+        row.status === 'completed'
+          ? 'Cancelling this confirmed invoice restores sold IMEIs back to In Stock and reverses stock deductions. Blocked if returns, allocated payments, or active service jobs exist.'
+          : 'This cancels the draft invoice.',
+      confirmLabel: 'Cancel Invoice',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await api.sales.cancel(row.id);
+          notify(`Invoice ${row.invoiceNumber} cancelled.`, 'success');
+          await loadSalesData();
+        } catch (err) {
+          notify(extractApiError(err, 'Failed to cancel invoice.'), 'error');
+        }
+      },
+    });
+  };
+
+  const handleQuickCustomer = async (e) => {
     e.preventDefault();
     if (!quickCust.name.trim() || !/^\d{10}$/.test(quickCust.phone.trim())) {
       notify('Enter a valid customer name and 10-digit phone number.', 'error');
       return;
     }
-    const newId = `cus_${Date.now().toString(36)}`;
     const st = INDIAN_STATES.find((s) => s.code === quickCust.stateCode);
-    saveRecord(
-      'customers',
-      {
-        id: newId,
+    setQuickCustSaving(true);
+    try {
+      const res = await api.customers.create({
         name: quickCust.name.trim(),
         phone: quickCust.phone.trim(),
         gstin: quickCust.gstin.trim().toUpperCase(),
-        city: quickCust.city.trim(),
-        state: st?.name || 'Rajasthan',
-        stateCode: quickCust.stateCode,
         address: quickCust.city.trim(),
-        type: quickCust.gstin.trim() ? 'B2B' : 'Retail',
+        state: st?.name || shopSettings.state,
+        customerType: quickCust.gstin.trim() ? 'b2b' : 'retail',
         openingBalance: 0,
-      },
-      'Customer'
-    );
-    setCart((c) => ({ ...c, customerId: newId, placeOfSupplyStateCode: quickCust.stateCode }));
-    setQuickCustOpen(false);
-    setQuickCust({ name: '', phone: '', gstin: '', city: 'Jaipur', stateCode: '08' });
+      });
+      const created = res?.data;
+      if (created?._id) {
+        const normCreated = {
+          ...created,
+          id: String(created._id),
+          customerType: created.customerType || 'retail',
+          state: created.state || '',
+        };
+        setCustomers((prev) => [...prev, normCreated]);
+        setCart((c) => ({
+          ...c,
+          customerId: normCreated.id,
+          placeOfSupplyStateCode: getStateCodeByName(normCreated.state, shopSettings.stateCode),
+        }));
+        notify(`Customer "${normCreated.name}" added.`, 'success');
+      }
+      setQuickCustOpen(false);
+      setQuickCust({ name: '', phone: '', gstin: '', city: '', stateCode: shopSettings.stateCode });
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to create customer.'), 'error');
+    } finally {
+      setQuickCustSaving(false);
+    }
   };
 
-  const openReturnModal = (inv) => {
-    setReturnInv(inv);
-    setReturnForm({ date: todayISO(), reason: 'Customer return / Credit Note', restock: true, selectedImeis: {}, qtyMap: {} });
+  const openReturnModal = async (row) => {
+    setReturnError('');
+    try {
+      const res = await api.sales.getById(row.id);
+      const inv = res?.data;
+      if (!inv) return;
+      setReturnInv(inv);
+      setReturnForm({
+        returnNumber: nextDocNumber('CN/26-27/', salesReturns, 'returnNumber'),
+        date: todayISO(),
+        reason: 'Customer return / Credit Note',
+        selectedImeis: {},
+        qtyMap: {},
+      });
+    } catch (err) {
+      notify(extractApiError(err, 'Failed to load invoice items for return.'), 'error');
+    }
   };
 
-  const handleReturnSubmit = (e) => {
+  const handleReturnSubmit = async (e) => {
     e.preventDefault();
     if (!returnInv) return;
+    setReturnError('');
+
+    if (!String(returnForm.returnNumber || '').trim()) {
+      setReturnError('Credit Note number is required.');
+      return;
+    }
+    if (!String(returnForm.reason || '').trim()) {
+      setReturnError('Return reason is required.');
+      return;
+    }
+
     const items = [];
-    for (const it of returnInv.items) {
-      if (it.trackImei) {
-        const chosen = (returnForm.selectedImeis[it.productId] || []).filter(Boolean);
-        if (chosen.length > 0) items.push({ ...it, qty: chosen.length, imeis: chosen });
+    for (const it of returnInv.items || []) {
+      const salesItemId = String(it._id);
+      const trackImei = Boolean(it.productId?.trackImei);
+      if (trackImei) {
+        const chosen = (returnForm.selectedImeis[salesItemId] || []).filter(Boolean);
+        if (chosen.length > 0) {
+          items.push({
+            salesItemId,
+            quantity: chosen.length,
+            imeiIds: chosen,
+          });
+        }
       } else {
-        const q = Number(returnForm.qtyMap[it.productId]) || 0;
-        if (q > 0) items.push({ ...it, qty: q, imeis: [] });
+        const q = parseInt(returnForm.qtyMap[salesItemId], 10) || 0;
+        if (q > 0) {
+          items.push({
+            salesItemId,
+            quantity: q,
+          });
+        }
       }
     }
-    const res = createSalesReturn({
-      invoiceId: returnInv.id,
-      date: returnForm.date,
-      reason: returnForm.reason,
-      restock: returnForm.restock,
-      items,
-    });
-    if (res.ok) setReturnInv(null);
+
+    if (items.length === 0) {
+      setReturnError('Select at least one sold IMEI or quantity to return.');
+      return;
+    }
+
+    setReturnSaving(true);
+    try {
+      await api.salesReturns.create({
+        salesId: String(returnInv._id),
+        returnNumber: String(returnForm.returnNumber).trim().toUpperCase(),
+        returnDate: returnForm.date || todayISO(),
+        reason: String(returnForm.reason).trim(),
+        items,
+      });
+      notify('Sales return (Credit Note) recorded.', 'success');
+      setReturnInv(null);
+      await loadSalesData();
+    } catch (err) {
+      setReturnError(extractApiError(err, 'Failed to record sales return.'));
+    } finally {
+      setReturnSaving(false);
+    }
   };
 
   return (
@@ -361,47 +914,70 @@ export function SalesPage() {
         title="Sales & Billing"
         subtitle="POS counter billing, GST tax invoicing (CGST/SGST/IGST), A4 print/PDF, and credit notes"
         tabs={[
-          { key: 'invoices', label: 'GST Invoices', count: state.sales.length },
+          { key: 'invoices', label: 'GST Invoices', count: sales.length },
           { key: 'pos', label: cart.id ? `Edit Draft (${cart.invoiceNumber})` : 'POS Billing / New Invoice' },
-          { key: 'returns', label: 'Sales Returns (Credit Notes)', count: state.salesReturns.length },
+          { key: 'returns', label: 'Sales Returns (Credit Notes)', count: salesReturns.length },
         ]}
         activeTab={tab}
         onTabChange={setTab}
         actions={
-          tab !== 'pos' &&
-          can('sales', 'create') && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setCart(emptyDraft(state.settings, state.customers[0]));
-                setTab('pos');
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              onClick={loadSalesData}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-60"
             >
-              <Plus className="w-4 h-4" />
-              New POS Invoice
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
             </button>
-          )
+            {tab !== 'pos' && can('sales', 'create') && (
+              <button
+                type="button"
+                onClick={() => startNewPOS()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                New POS Invoice
+              </button>
+            )}
+          </div>
         }
       />
+
+      {loadError && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadSalesData}
+            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* INVOICES LIST */}
       {tab === 'invoices' && (
         <DataTable
-          data={enrichedSales}
-          searchPlaceholder="Search invoice number, customer, phone, IMEI..."
-          searchKeys={[
-            'invoiceNumber',
-            'customerName',
-            'customerPhone',
-            (r) => r.items.flatMap((i) => i.imeis || []).join(' '),
-          ]}
+          data={sales}
+          searchPlaceholder="Search invoice number, customer, phone..."
+          searchKeys={['invoiceNumber', 'customerName', 'customerPhone']}
+          emptyTitle={loading ? 'Loading invoices...' : 'No GST invoices yet'}
+          emptyDescription={
+            loading
+              ? 'Fetching customer GST invoices from MongoDB.'
+              : 'Click "+ New POS Invoice" to create your first bill.'
+          }
           filters={[
             {
               key: 'status',
               label: 'Doc Status',
               options: [
-                { value: 'confirmed', label: 'Confirmed' },
+                { value: 'completed', label: 'Confirmed' },
+                { value: 'partially_returned', label: 'Partial Return' },
+                { value: 'returned', label: 'Returned' },
                 { value: 'draft', label: 'Draft' },
                 { value: 'cancelled', label: 'Cancelled' },
               ],
@@ -409,29 +985,35 @@ export function SalesPage() {
             {
               key: 'payLabel',
               label: 'Payment',
-              getValue: (r) => r.payInfo.label,
               options: [
                 { value: 'Paid', label: 'Paid' },
                 { value: 'Partial', label: 'Partial' },
                 { value: 'Unpaid', label: 'Unpaid' },
                 { value: 'Draft', label: 'Draft' },
                 { value: 'Returned', label: 'Returned' },
+                { value: 'Cancelled', label: 'Cancelled' },
               ],
             },
           ]}
-          onRowClick={(r) => openInvoicePreview(r)}
+          onRowClick={(r) => openInvoicePreviewById(r.id)}
           columns={[
             {
               key: 'invoiceNumber',
               label: 'Invoice No.',
-              render: (r) => (
-                <div>
-                  <div className="font-mono text-[12.5px] font-medium text-[#1D4ED8]">{r.invoiceNumber}</div>
-                  <div className="text-[11px] text-slate-500">
-                    {r.placeOfSupplyStateCode !== state.settings.stateCode ? 'IGST' : 'CGST + SGST'} · {r.paymentMode}
+              render: (r) => {
+                const isInterState =
+                  r.customerState &&
+                  r.customerState.trim().toLowerCase() !== shopSettings.state.trim().toLowerCase();
+                return (
+                  <div>
+                    <div className="font-mono text-[12.5px] font-medium text-[#1D4ED8]">{r.invoiceNumber}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {isInterState ? 'IGST' : 'CGST + SGST'}
+                      {r.paymentMode ? ` · ${PAYMENT_MODE_LABELS[r.paymentMode] || r.paymentMode}` : ''}
+                    </div>
                   </div>
-                </div>
-              ),
+                );
+              },
             },
             {
               key: 'customerName',
@@ -443,34 +1025,31 @@ export function SalesPage() {
                 </div>
               ),
             },
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.date) },
+            { key: 'date', label: 'Date', render: (r) => formatDate(r.invoiceDate) },
             {
               key: 'grandTotal',
               label: 'Total',
               align: 'right',
-              sortValue: (r) => r.payInfo.grandTotal,
-              render: (r) => <span className="font-semibold text-slate-900">{formatINR(r.payInfo.grandTotal)}</span>,
+              render: (r) => <span className="font-semibold text-slate-900">{formatINR(r.grandTotal)}</span>,
             },
             {
-              key: 'paid',
+              key: 'paidAmount',
               label: 'Paid',
               align: 'right',
-              sortValue: (r) => r.payInfo.paid,
-              render: (r) => <span className="text-emerald-700">{r.payInfo.paid > 0 ? formatINR(r.payInfo.paid) : '—'}</span>,
+              render: (r) => <span className="text-emerald-700">{r.paidAmount > 0 ? formatINR(r.paidAmount) : '—'}</span>,
             },
             {
-              key: 'balance',
+              key: 'netBalanceAmount',
               label: 'Balance',
               align: 'right',
-              sortValue: (r) => r.payInfo.balance,
               render: (r) =>
-                r.payInfo.balance > 0 ? (
-                  <span className="font-semibold text-red-700">{formatINR(r.payInfo.balance)}</span>
+                r.netBalanceAmount > 0 ? (
+                  <span className="font-semibold text-red-700">{formatINR(r.netBalanceAmount)}</span>
                 ) : (
                   '—'
                 ),
             },
-            { key: 'status', label: 'Status', render: (r) => <StatusText status={r.payInfo.label} /> },
+            { key: 'status', label: 'Status', render: (r) => <StatusText status={r.payLabel} /> },
             {
               key: 'actions',
               label: 'Actions',
@@ -480,7 +1059,7 @@ export function SalesPage() {
                 <div className="inline-flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
-                    onClick={() => openInvoicePreview(r)}
+                    onClick={() => openInvoicePreviewById(r.id)}
                     className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
                     title="Preview / Print A4"
                   >
@@ -488,16 +1067,7 @@ export function SalesPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      downloadInvoicePDF({
-                        invoice: r,
-                        customer: state.customers.find((c) => c.id === r.customerId),
-                        settings: state.settings,
-                        totals: getInvoiceTotals(r, state.settings),
-                        paidAmount: r.payInfo.paid,
-                        balanceAmount: r.payInfo.balance,
-                      })
-                    }
+                    onClick={() => handleDownloadPdf(r)}
                     className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
                     title="Download PDF"
                   >
@@ -513,7 +1083,7 @@ export function SalesPage() {
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {r.status === 'confirmed' && can('sales', 'return') && (
+                  {['completed', 'partially_returned'].includes(r.status) && can('sales', 'return') && (
                     <button
                       type="button"
                       onClick={() => openReturnModal(r)}
@@ -523,21 +1093,10 @@ export function SalesPage() {
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {r.status !== 'cancelled' && can('sales', 'cancel') && (
+                  {['draft', 'completed'].includes(r.status) && can('sales', 'cancel') && (
                     <button
                       type="button"
-                      onClick={() =>
-                        requestConfirm({
-                          title: `Cancel ${r.invoiceNumber}?`,
-                          message:
-                            r.status === 'confirmed'
-                              ? 'Cancelling this confirmed invoice will restore sold IMEIs back to In Stock and reverse accessory stock deductions.'
-                              : 'This cancels the draft invoice.',
-                          confirmLabel: 'Cancel Invoice',
-                          variant: 'danger',
-                          onConfirm: () => cancelSale(r.id),
-                        })
-                      }
+                      onClick={() => handleCancelSale(r)}
                       className="p-1.5 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                       title="Cancel invoice"
                     >
@@ -577,7 +1136,7 @@ export function SalesPage() {
                 >
                   All
                 </button>
-                {state.categories.map((cat) => (
+                {categories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
@@ -593,52 +1152,61 @@ export function SalesPage() {
             </div>
 
             <div className="max-h-[560px] overflow-y-auto divide-y divide-slate-100">
-              {posCatalog.map((prod) => (
-                <button
-                  key={prod.id}
-                  type="button"
-                  disabled={prod.liveStock <= 0}
-                  onClick={() => addProductToCart(prod)}
-                  className="w-full text-left px-4 py-3 flex items-center justify-between gap-3 hover:bg-blue-50/40 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="text-[13.5px] font-medium text-slate-900 truncate">{prod.name}</div>
-                    <div className="text-[11.5px] text-slate-500 truncate">
-                      {prod.variant} · HSN {prod.hsnCode} · GST {prod.gstRate}%
+              {posCatalog.length === 0 ? (
+                <div className="py-12 px-4 text-center text-[13px] text-slate-500">
+                  {loading
+                    ? 'Loading product catalog...'
+                    : 'No matching active products found. Add products in Master Data.'}
+                </div>
+              ) : (
+                posCatalog.map((prod) => (
+                  <button
+                    key={prod.id}
+                    type="button"
+                    disabled={prod.liveStock <= 0}
+                    onClick={() => addProductToCart(prod)}
+                    className="w-full text-left px-4 py-3 flex items-center justify-between gap-3 hover:bg-blue-50/40 transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-medium text-slate-900 truncate">{prod.name}</div>
+                      <div className="text-[11.5px] text-slate-500 truncate">
+                        {prod.variant || 'Standard'} · HSN {prod.hsn} · GST {prod.gstRate}%
+                      </div>
                     </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-[13.5px] font-semibold text-slate-900 tabular-nums">{formatINR(prod.sellingPrice)}</div>
-                    <div className={`text-[11.5px] tabular-nums ${prod.liveStock <= prod.reorderLevel ? 'text-amber-700 font-medium' : 'text-emerald-700'}`}>
-                      {prod.liveStock > 0 ? `${prod.liveStock} in stock` : 'Out of stock'}
+                    <div className="text-right shrink-0">
+                      <div className="text-[13.5px] font-semibold text-slate-900 tabular-nums">{formatINR(prod.sellingPrice)}</div>
+                      <div className={`text-[11.5px] tabular-nums ${prod.liveStock <= prod.reorderLevel ? 'text-amber-700 font-medium' : 'text-emerald-700'}`}>
+                        {prod.liveStock > 0 ? `${prod.liveStock} in stock` : 'Out of stock'}
+                      </div>
                     </div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                ))
+              )}
             </div>
           </div>
 
           {/* Right: Invoice Builder */}
           <div className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-4 sm:p-5 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-6">
+              <div className="sm:col-span-5">
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Customer *</label>
                 <div className="flex gap-1.5">
                   <select
                     value={cart.customerId}
                     onChange={(e) => {
-                      const c = state.customers.find((x) => x.id === e.target.value);
+                      const c = customers.find((x) => x.id === e.target.value);
                       setCart({
                         ...cart,
                         customerId: e.target.value,
-                        placeOfSupplyStateCode: c?.stateCode || state.settings.stateCode,
+                        placeOfSupplyStateCode: getStateCodeByName(c?.state, shopSettings.stateCode),
                       });
                     }}
                     className="flex-1 h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
                   >
-                    {state.customers.map((c) => (
+                    <option value="">-- Select Customer --</option>
+                    {customers.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} ({c.type})
+                        {c.name} ({CUSTOMER_TYPE_LABELS[c.customerType] || c.customerType})
                       </option>
                     ))}
                   </select>
@@ -652,13 +1220,22 @@ export function SalesPage() {
                   </button>
                 </div>
               </div>
-              <div className="sm:col-span-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Invoice No.</label>
+                <input
+                  type="text"
+                  value={cart.invoiceNumber}
+                  onChange={(e) => setCart({ ...cart, invoiceNumber: e.target.value.toUpperCase() })}
+                  className="w-full h-9 px-2 text-[12px] font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-2">
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Invoice Date</label>
                 <input
                   type="date"
                   value={cart.date}
                   onChange={(e) => setCart({ ...cart, date: e.target.value })}
-                  className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg"
+                  className="w-full h-9 px-2 text-[12.5px] border border-slate-300 rounded-lg"
                 />
               </div>
               <div className="sm:col-span-3">
@@ -686,7 +1263,7 @@ export function SalesPage() {
                 </strong>
               </span>
               <span className="font-mono text-[11.5px] text-slate-500">
-                Shop State: {state.settings.stateCode} → Supply: {cart.placeOfSupplyStateCode}
+                Shop State: {shopSettings.stateCode} → Supply: {cart.placeOfSupplyStateCode}
               </span>
             </div>
 
@@ -706,7 +1283,7 @@ export function SalesPage() {
                         <div className="col-span-12 sm:col-span-4">
                           <div className="text-[13px] font-medium text-slate-900">{item.productName}</div>
                           <div className="text-[11px] text-slate-500">
-                            {item.variant} · GST {item.gstRate}%
+                            {item.variant || 'Standard'} · GST {item.gstRate}%
                           </div>
                         </div>
                         <div className="col-span-3 sm:col-span-2">
@@ -724,6 +1301,7 @@ export function SalesPage() {
                           <input
                             type="number"
                             min="0"
+                            step="0.01"
                             value={item.unitPrice}
                             onChange={(e) => updateCartLine(idx, { unitPrice: Math.max(0, Number(e.target.value) || 0) })}
                             className="w-full h-8 px-2 text-[12.5px] border border-slate-300 rounded tabular-nums"
@@ -734,6 +1312,7 @@ export function SalesPage() {
                           <input
                             type="number"
                             min="0"
+                            step="0.01"
                             value={item.discount}
                             disabled={!can('sales', 'discount')}
                             onChange={(e) => updateCartLine(idx, { discount: Math.max(0, Number(e.target.value) || 0) })}
@@ -760,21 +1339,21 @@ export function SalesPage() {
                             Select {item.qty} in-stock IMEI serial(s):
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {(item.imeis || []).map((val, k) => (
+                            {(item.imeiIds || []).map((val, k) => (
                               <select
                                 key={k}
                                 value={val}
                                 onChange={(e) => {
-                                  const next = [...item.imeis];
+                                  const next = [...item.imeiIds];
                                   next[k] = e.target.value;
-                                  updateCartLine(idx, { imeis: next });
+                                  updateCartLine(idx, { imeiIds: next });
                                 }}
                                 className="h-8 px-2 text-[12px] font-mono border border-slate-300 rounded bg-slate-50"
                               >
                                 <option value="">-- Choose IMEI #{k + 1} --</option>
                                 {availImeis.map((im) => (
-                                  <option key={im.imei} value={im.imei}>
-                                    {im.imei}
+                                  <option key={im.id} value={im.id}>
+                                    {im.imeiNumber}
                                   </option>
                                 ))}
                               </select>
@@ -799,10 +1378,9 @@ export function SalesPage() {
                       onChange={(e) => setCart({ ...cart, paymentMode: e.target.value })}
                       className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
                     >
-                      <option>UPI</option>
-                      <option>Cash</option>
-                      <option>Card</option>
-                      <option>Bank Transfer</option>
+                      {PAYMENT_MODES.map((m) => (
+                        <option key={m.value} value={m.value}>{m.label}</option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -810,6 +1388,7 @@ export function SalesPage() {
                     <input
                       type="number"
                       min="0"
+                      step="0.01"
                       value={cart.extraDiscount}
                       disabled={!can('sales', 'discount')}
                       onChange={(e) => setCart({ ...cart, extraDiscount: Math.max(0, Number(e.target.value) || 0) })}
@@ -824,6 +1403,7 @@ export function SalesPage() {
                   <input
                     type="number"
                     min="0"
+                    step="0.01"
                     value={cart.initialPaid}
                     onChange={(e) => setCart({ ...cart, initialPaid: e.target.value })}
                     placeholder={`Full: ${formatINR(cartTotals.grandTotal)}`}
@@ -884,7 +1464,7 @@ export function SalesPage() {
               <button
                 type="button"
                 onClick={previewCurrentCart}
-                disabled={!cart.items.length}
+                disabled={!cart.items.length || savingCart}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
                 <Eye className="w-4 h-4" />
@@ -893,7 +1473,7 @@ export function SalesPage() {
               <button
                 type="button"
                 onClick={() => submitCart('draft')}
-                disabled={!cart.items.length}
+                disabled={!cart.items.length || savingCart}
                 className="px-3.5 py-2 text-[13px] font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50 cursor-pointer"
               >
                 Save as Draft
@@ -901,12 +1481,12 @@ export function SalesPage() {
               {can('sales', 'confirm') && (
                 <button
                   type="button"
-                  onClick={() => submitCart('confirmed')}
-                  disabled={!cart.items.length}
+                  onClick={() => submitCart('completed')}
+                  disabled={!cart.items.length || savingCart}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-50 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  Confirm &amp; Generate Invoice
+                  {savingCart ? 'Generating...' : 'Confirm & Generate Invoice'}
                 </button>
               )}
             </div>
@@ -917,23 +1497,27 @@ export function SalesPage() {
       {/* SALES RETURNS / CREDIT NOTES */}
       {tab === 'returns' && (
         <DataTable
-          data={state.salesReturns}
+          data={salesReturns}
           searchPlaceholder="Search credit note, invoice, customer..."
           searchKeys={['returnNumber', 'invoiceNumber', 'customerName', 'reason']}
-          emptyTitle="No sales returns recorded"
-          emptyDescription="Issue a Credit Note from any confirmed invoice to return stock and adjust the customer balance."
+          emptyTitle={loading ? 'Loading credit notes...' : 'No sales returns recorded'}
+          emptyDescription={
+            loading
+              ? 'Fetching sales returns from MongoDB.'
+              : 'Issue a Credit Note from any confirmed invoice to return stock and adjust the customer balance.'
+          }
           columns={[
             { key: 'returnNumber', label: 'Credit Note', cellClassName: 'font-mono text-[12.5px] font-medium text-slate-900' },
             { key: 'invoiceNumber', label: 'Original Invoice', cellClassName: 'font-mono text-[12.5px] text-[#1D4ED8]' },
             { key: 'customerName', label: 'Customer' },
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.date) },
+            { key: 'date', label: 'Date', render: (r) => formatDate(r.returnDate) },
             { key: 'reason', label: 'Reason' },
-            { key: 'restock', label: 'Inventory', render: (r) => (r.restock ? 'Restocked' : 'Warranty Hold') },
+            { key: 'status', label: 'Status', render: (r) => <StatusText status={r.status} /> },
             {
-              key: 'total',
+              key: 'grandTotal',
               label: 'Credit Value',
               align: 'right',
-              render: (r) => formatINR(getReturnTotals(r, state.settings, r.placeOfSupplyStateCode).grandTotal),
+              render: (r) => <span className="font-medium text-slate-900">{formatINR(r.grandTotal)}</span>,
             },
           ]}
         />
@@ -942,16 +1526,28 @@ export function SalesPage() {
       {/* Quick Customer Modal */}
       <Modal
         open={quickCustOpen}
-        onClose={() => setQuickCustOpen(false)}
+        onClose={() => {
+          if (!quickCustSaving) setQuickCustOpen(false);
+        }}
         title="Quick Add Customer"
         size="sm"
         footer={
           <>
-            <button type="button" onClick={() => setQuickCustOpen(false)} className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setQuickCustOpen(false)}
+              disabled={quickCustSaving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
               Cancel
             </button>
-            <button type="submit" form="qc-form" className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer">
-              Add Customer
+            <button
+              type="submit"
+              form="qc-form"
+              disabled={quickCustSaving}
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              {quickCustSaving ? 'Adding...' : 'Add Customer'}
             </button>
           </>
         }
@@ -980,7 +1576,7 @@ export function SalesPage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[12px] font-medium text-slate-700 mb-1">City</label>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Address / City</label>
               <input
                 type="text"
                 value={quickCust.city}
@@ -1016,23 +1612,51 @@ export function SalesPage() {
       {/* Sales Return Modal */}
       <Modal
         open={Boolean(returnInv)}
-        onClose={() => setReturnInv(null)}
+        onClose={() => {
+          if (!returnSaving) setReturnInv(null);
+        }}
         title={`Sales Return (Credit Note) · ${returnInv?.invoiceNumber || ''}`}
+        subtitle="Returned items and sold IMEIs are restored to In Stock inventory."
         size="md"
         footer={
           <>
-            <button type="button" onClick={() => setReturnInv(null)} className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setReturnInv(null)}
+              disabled={returnSaving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
               Cancel
             </button>
-            <button type="submit" form="sr-form" className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer">
-              Issue Credit Note
+            <button
+              type="submit"
+              form="sr-form"
+              disabled={returnSaving}
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              {returnSaving ? 'Issuing...' : 'Issue Credit Note'}
             </button>
           </>
         }
       >
         {returnInv && (
           <form id="sr-form" onSubmit={handleReturnSubmit} className="space-y-4">
+            {returnError && (
+              <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {returnError}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Credit Note No. *</label>
+                <input
+                  type="text"
+                  value={returnForm.returnNumber}
+                  onChange={(e) => setReturnForm({ ...returnForm, returnNumber: e.target.value.toUpperCase() })}
+                  className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Return Date</label>
                 <input
@@ -1042,8 +1666,8 @@ export function SalesPage() {
                   className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
                 />
               </div>
-              <div>
-                <label className="block text-[12px] font-medium text-slate-700 mb-1">Reason</label>
+              <div className="sm:col-span-2">
+                <label className="block text-[12px] font-medium text-slate-700 mb-1">Reason *</label>
                 <input
                   type="text"
                   value={returnForm.reason}
@@ -1053,66 +1677,77 @@ export function SalesPage() {
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-[13px] text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={returnForm.restock}
-                onChange={(e) => setReturnForm({ ...returnForm, restock: e.target.checked })}
-              />
-              Restock returned items as sellable (uncheck to place IMEIs on Warranty Hold)
-            </label>
-
             <div className="space-y-2.5">
-              {returnInv.items.map((it) =>
-                it.trackImei ? (
-                  <div key={it.productId} className="border border-slate-200 rounded-lg p-3">
-                    <div className="text-[13px] font-medium text-slate-900">{it.productName}</div>
-                    <div className="mt-1.5 space-y-1">
-                      {(it.imeis || []).map((im) => {
-                        const checked = (returnForm.selectedImeis[it.productId] || []).includes(im);
-                        return (
-                          <label key={im} className="flex items-center gap-2 text-[12px] font-mono cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                const cur = returnForm.selectedImeis[it.productId] || [];
-                                const next = e.target.checked ? [...cur, im] : cur.filter((x) => x !== im);
-                                setReturnForm({
-                                  ...returnForm,
-                                  selectedImeis: { ...returnForm.selectedImeis, [it.productId]: next },
-                                });
-                              }}
-                            />
-                            {im}
-                          </label>
-                        );
-                      })}
+              {(returnInv.items || []).map((it) => {
+                const salesItemId = String(it._id);
+                const trackImei = Boolean(it.productId?.trackImei);
+                const soldImeis = (it.imeis || []).filter((im) => im && im.status === 'sold');
+
+                if (trackImei) {
+                  return (
+                    <div key={salesItemId} className="border border-slate-200 rounded-lg p-3">
+                      <div className="text-[13px] font-medium text-slate-900">
+                        {it.productId?.name || 'Product'} {it.productId?.variant ? `(${it.productId.variant})` : ''}
+                      </div>
+                      {soldImeis.length === 0 ? (
+                        <div className="text-[12px] text-slate-500 mt-1">All sold IMEIs already returned or unavailable.</div>
+                      ) : (
+                        <div className="mt-1.5 space-y-1">
+                          {soldImeis.map((im) => {
+                            const imeiId = String(im._id);
+                            const checked = (returnForm.selectedImeis[salesItemId] || []).includes(imeiId);
+                            return (
+                              <label key={imeiId} className="flex items-center gap-2 text-[12px] font-mono cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const cur = returnForm.selectedImeis[salesItemId] || [];
+                                    const next = e.target.checked ? [...cur, imeiId] : cur.filter((x) => x !== imeiId);
+                                    setReturnForm({
+                                      ...returnForm,
+                                      selectedImeis: { ...returnForm.selectedImeis, [salesItemId]: next },
+                                    });
+                                  }}
+                                />
+                                {im.imeiNumber}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ) : (
-                  <div key={it.productId} className="border border-slate-200 rounded-lg p-3 flex items-center justify-between gap-3">
+                  );
+                }
+
+                return (
+                  <div key={salesItemId} className="border border-slate-200 rounded-lg p-3 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-[13px] font-medium text-slate-900">{it.productName}</div>
-                      <div className="text-[11.5px] text-slate-500">Billed qty: {it.qty}</div>
+                      <div className="text-[13px] font-medium text-slate-900">
+                        {it.productId?.name || 'Product'} {it.productId?.variant ? `(${it.productId.variant})` : ''}
+                      </div>
+                      <div className="text-[11.5px] text-slate-500">
+                        Billed: {it.quantity} · Returnable: {it.remainingQuantity ?? it.quantity}
+                      </div>
                     </div>
                     <input
                       type="number"
                       min="0"
-                      max={it.qty}
-                      value={returnForm.qtyMap[it.productId] || ''}
+                      max={it.remainingQuantity ?? it.quantity}
+                      disabled={(it.remainingQuantity ?? it.quantity) <= 0}
+                      value={returnForm.qtyMap[salesItemId] || ''}
                       onChange={(e) =>
                         setReturnForm({
                           ...returnForm,
-                          qtyMap: { ...returnForm.qtyMap, [it.productId]: e.target.value },
+                          qtyMap: { ...returnForm.qtyMap, [salesItemId]: e.target.value },
                         })
                       }
                       placeholder="Qty"
                       className="w-20 h-8 px-2 text-[13px] border border-slate-300 rounded tabular-nums"
                     />
                   </div>
-                )
-              )}
+                );
+              })}
             </div>
           </form>
         )}
@@ -1124,7 +1759,7 @@ export function SalesPage() {
         onClose={() => setPreviewData(null)}
         invoice={previewData?.invoice}
         customer={previewData?.customer}
-        settings={state.settings}
+        settings={shopSettings}
         totals={previewData?.totals}
         paidAmount={previewData?.paidAmount || 0}
         balanceAmount={previewData?.balanceAmount || 0}
@@ -1144,21 +1779,9 @@ export function SalesPage() {
           previewData?.invoice?.status === 'draft' && can('sales', 'confirm')
             ? () => {
                 if (previewData.isUnsaved) {
-                  submitCart('confirmed');
+                  submitCart('completed');
                 } else {
-                  const inv = previewData.invoice;
-                  const totals = getInvoiceTotals(inv, state.settings);
-                  const res = saveSale({ ...inv, initialPaid: totals.grandTotal }, 'confirmed');
-                  if (res.ok) {
-                    setPreviewData({
-                      invoice: res.sale,
-                      customer: state.customers.find((c) => c.id === res.sale.customerId),
-                      totals,
-                      paidAmount: totals.grandTotal,
-                      balanceAmount: 0,
-                      isUnsaved: false,
-                    });
-                  }
+                  handleConfirmSavedDraftFromPreview(previewData.invoice);
                 }
               }
             : null

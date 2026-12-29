@@ -17,8 +17,20 @@ const createSale = asyncHandler(async (req, res) => {
   return sendCreated(res, 'Sale created successfully.', sale);
 });
 
+const updateSale = asyncHandler(async (req, res) => {
+  const sale = await salesService.updateSale(req.tenantId, req.user._id, req.params.id, req.body);
+  return sendSuccess(res, { message: 'Sale updated successfully.', data: sale });
+});
+
+const cancelSale = asyncHandler(async (req, res) => {
+  const sale = await salesService.cancelSale(req.tenantId, req.user._id, req.params.id);
+  return sendSuccess(res, { message: 'Sale cancelled successfully.', data: sale });
+});
+
 module.exports = {
   listSales,
   getSale,
-  createSale
+  createSale,
+  updateSale,
+  cancelSale
 };

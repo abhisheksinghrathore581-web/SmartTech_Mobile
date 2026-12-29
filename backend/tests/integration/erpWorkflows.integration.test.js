@@ -731,5 +731,89 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(adjListRes.body.data[0].previousQty).toBe(1);
     expect(adjListRes.body.data[0].delta).toBe(-1);
     expect(adjListRes.body.data[0].newQty).toBe(0);
+
+    // 11. Verify enriched Sales/SalesReturn lists, draft sale edit -> confirm, and invoice cancellation
+    const [salesListRes, salesRetListRes] = await Promise.all([
+      request(app).get('/api/sales').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/sales-returns').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+    expect(salesListRes.status).toBe(200);
+    expect(salesListRes.body.data[0].customerName).toBe('Rahul Patel');
+    expect(salesListRes.body.data[0].returnedAmount).toBe(82600);
+    expect(salesListRes.body.data[0].netBalanceAmount).toBe(0);
+    expect(salesListRes.body.data[0].payLabel).toBe('Returned');
+    expect(salesListRes.body.data[0].paymentMode).toBe('upi');
+
+    expect(salesRetListRes.status).toBe(200);
+    expect(salesRetListRes.body.data[0].invoiceNumber).toBe('STM-2026-001');
+    expect(salesRetListRes.body.data[0].customerName).toBe('Rahul Patel');
+
+    // Re-stock 1 IMEI unit via purchase so we can test draft -> confirm -> cancel sale
+    const restockPoRes = await request(app)
+      .post('/api/purchases')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        supplierId,
+        purchaseNumber: 'PO-2026-004',
+        status: 'received',
+        items: [
+          {
+            productId,
+            quantity: 1,
+            unitPrice: 64000,
+            gstRate: 18,
+            imeis: [{ imeiNumber: '355555555555555' }]
+          }
+        ]
+      });
+    expect(restockPoRes.status).toBe(201);
+    const freshImeiId = restockPoRes.body.data.items[0].imeis[0]._id;
+    expect((await Product.findById(productId)).currentStock).toBe(2);
+
+    const draftSaleRes = await request(app)
+      .post('/api/sales')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        customerId,
+        invoiceNumber: 'STM-2026-003',
+        status: 'draft',
+        items: [{ productId, quantity: 1, unitPrice: 72000, gstRate: 18 }]
+      });
+    expect(draftSaleRes.status).toBe(201);
+    const draftSaleId = draftSaleRes.body.data._id;
+    expect((await Product.findById(productId)).currentStock).toBe(2);
+
+    const confirmDraftSaleRes = await request(app)
+      .put(`/api/sales/${draftSaleId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        status: 'completed',
+        items: [{ productId, quantity: 1, unitPrice: 72000, gstRate: 18, imeiIds: [freshImeiId] }]
+      });
+    expect(confirmDraftSaleRes.status).toBe(200);
+    expect(confirmDraftSaleRes.body.data.status).toBe('completed');
+    expect((await Product.findById(productId)).currentStock).toBe(1);
+    expect((await IMEI.findById(freshImeiId)).status).toBe('sold');
+
+    const editCompletedSaleRes = await request(app)
+      .put(`/api/sales/${draftSaleId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ discount: 100 });
+    expect(editCompletedSaleRes.status).toBe(400);
+
+    // Cancelling original sale with return/payment must fail (409)
+    const blockedCancelSaleRes = await request(app)
+      .patch(`/api/sales/${saleId}/cancel`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(blockedCancelSaleRes.status).toBe(409);
+
+    // Cancelling unpaid completed sale restores stock & IMEI to in_stock
+    const cancelSaleRes = await request(app)
+      .patch(`/api/sales/${draftSaleId}/cancel`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(cancelSaleRes.status).toBe(200);
+    expect(cancelSaleRes.body.data.status).toBe('cancelled');
+    expect((await Product.findById(productId)).currentStock).toBe(2);
+    expect((await IMEI.findById(freshImeiId)).status).toBe('in_stock');
   }, 30000);
 });

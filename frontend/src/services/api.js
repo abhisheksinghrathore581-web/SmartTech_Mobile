@@ -199,10 +199,13 @@ export const stockMovementApi = createResourceApi('/stock-movements', {
   canDelete: false
 });
 
-export const salesApi = createResourceApi('/sales', {
-  canUpdate: false,
-  canDelete: false
-});
+export const salesApi = {
+  ...createResourceApi('/sales', {
+    canUpdate: true,
+    canDelete: false
+  }),
+  cancel: (id) => apiClient.patch(`/sales/${id}/cancel`)
+};
 
 export const salesReturnApi = createResourceApi('/sales-returns', {
   canUpdate: false,

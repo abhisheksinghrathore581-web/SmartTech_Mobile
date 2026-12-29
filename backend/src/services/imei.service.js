@@ -179,6 +179,7 @@ async function listImeis(tenantId, query = {}) {
 
     return {
       ...item,
+      productId: product?._id ? String(product._id) : '',
       productName: product?.name || '',
       sku: product?.sku || '',
       variant: product?.variant || '',
