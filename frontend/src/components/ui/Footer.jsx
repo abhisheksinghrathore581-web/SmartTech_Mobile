@@ -13,9 +13,14 @@ export function Footer({ variant = 'module', className = '' }) {
     <footer className={wrapperClass}>
       <span>Designed &amp; Developed by</span>
       <Heart className="w-3.5 h-3.5 text-rose-500 fill-rose-500 shrink-0" aria-hidden="true" />
-      <span className="font-medium text-slate-800 underline underline-offset-2">
+      <a
+        href="https://www.requingroup.com/"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="font-medium text-slate-800 underline underline-offset-2 hover:text-[#1D4ED8] transition-colors"
+      >
         Requin Solutions Pvt. Ltd
-      </span>
+      </a>
     </footer>
   );
 }

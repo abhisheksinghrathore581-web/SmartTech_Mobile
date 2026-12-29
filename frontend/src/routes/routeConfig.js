@@ -9,6 +9,7 @@ export const MODULE_ROUTES = {
   reports: '/reports',
   staff: '/staff',
   settings: '/settings',
+  profile: '/profile',
 };
 
 const PATH_TO_MODULE = Object.entries(MODULE_ROUTES).reduce((acc, [key, path]) => {
@@ -38,6 +39,7 @@ export function getModulePath(moduleKey, intent = null) {
 export function getModuleKeyFromPath(pathname = '') {
   const clean = String(pathname).toLowerCase().replace(/\/+$/, '') || '/';
   if (clean === '/' || clean === '/login') return 'dashboard';
+  if (clean === '/profile') return 'profile';
 
   const firstSegment = `/${clean.split('/').filter(Boolean)[0] || ''}`;
   if (PATH_TO_MODULE[firstSegment]) {

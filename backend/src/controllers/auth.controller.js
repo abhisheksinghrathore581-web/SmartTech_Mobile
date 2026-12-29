@@ -18,7 +18,16 @@ const getMe = asyncHandler(async (req, res) => {
   });
 });
 
+const updateProfile = asyncHandler(async (req, res) => {
+  const profile = await authService.updateOwnProfile(req.user.id, req.tenantId, req.body);
+  return sendSuccess(res, {
+    message: 'Profile updated successfully.',
+    data: profile
+  });
+});
+
 module.exports = {
   login,
-  getMe
+  getMe,
+  updateProfile
 };

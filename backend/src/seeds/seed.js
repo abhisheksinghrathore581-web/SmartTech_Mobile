@@ -9,8 +9,23 @@ const { seedRolePermissions } = require('./rolePermissions.seed');
 
 /**
  * Run all idempotent database seeds in strict dependency order.
- * Optionally creates an initial Owner user when SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD are set.
+ * Optionally creates initial Owner and Super Admin users when corresponding env credentials are set.
  */
+async function bootstrapSeededUser({ tenantId, role, email, password }) {
+  if (!role || !email || !password) return null;
+  const normalizedEmail = email.trim().toLowerCase();
+  const existing = await User.findOne({ email: normalizedEmail });
+  if (existing) return existing;
+
+  return User.create({
+    tenantId,
+    roleId: role._id,
+    email: normalizedEmail,
+    password: password.trim(),
+    status: 'active'
+  });
+}
+
 async function runSeeds() {
   const tenant = await seedTenant();
   const tenantSetting = await seedTenantSetting(tenant._id);
@@ -18,27 +33,25 @@ async function runSeeds() {
   const permissionMap = await seedPermissions();
   const rolePermissionCount = await seedRolePermissions(roleMap, permissionMap);
 
-  let adminUser = null;
-  const seedAdminEmail = process.env.SEED_ADMIN_EMAIL ? process.env.SEED_ADMIN_EMAIL.trim().toLowerCase() : '';
-  const seedAdminPassword = process.env.SEED_ADMIN_PASSWORD ? process.env.SEED_ADMIN_PASSWORD.trim() : '';
+  const seedAdminEmail = process.env.SEED_ADMIN_EMAIL || '';
+  const seedAdminPassword = process.env.SEED_ADMIN_PASSWORD || '';
+  const seedSuperAdminEmail = process.env.SEED_SUPER_ADMIN_EMAIL || '';
+  const seedSuperAdminPassword = process.env.SEED_SUPER_ADMIN_PASSWORD || '';
 
-  if (seedAdminEmail && seedAdminPassword) {
-    const ownerRole = roleMap.get('Owner');
-    if (ownerRole) {
-      const existingAdmin = await User.findOne({ email: seedAdminEmail });
-      if (!existingAdmin) {
-        adminUser = await User.create({
-          tenantId: tenant._id,
-          roleId: ownerRole._id,
-          email: seedAdminEmail,
-          password: seedAdminPassword,
-          status: 'active'
-        });
-      } else {
-        adminUser = existingAdmin;
-      }
-    }
-  }
+  const [adminUser, superAdminUser] = await Promise.all([
+    bootstrapSeededUser({
+      tenantId: tenant._id,
+      role: roleMap.get('Owner'),
+      email: seedAdminEmail,
+      password: seedAdminPassword
+    }),
+    bootstrapSeededUser({
+      tenantId: tenant._id,
+      role: roleMap.get('Super Admin'),
+      email: seedSuperAdminEmail,
+      password: seedSuperAdminPassword
+    })
+  ]);
 
   return {
     tenant,
@@ -46,7 +59,8 @@ async function runSeeds() {
     rolesCount: roleMap.size,
     permissionsCount: permissionMap.size,
     rolePermissionCount,
-    adminBootstrapped: Boolean(adminUser)
+    adminBootstrapped: Boolean(adminUser),
+    superAdminBootstrapped: Boolean(superAdminUser)
   };
 }
 
@@ -60,7 +74,8 @@ if (require.main === module) {
         rolesCount: summary.rolesCount,
         permissionsCount: summary.permissionsCount,
         rolePermissionCount: summary.rolePermissionCount,
-        adminBootstrapped: summary.adminBootstrapped
+        adminBootstrapped: summary.adminBootstrapped,
+        superAdminBootstrapped: summary.superAdminBootstrapped
       });
       await disconnectDatabase();
       process.exit(0);

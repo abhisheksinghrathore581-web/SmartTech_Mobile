@@ -1,4 +1,5 @@
 const User = require('../models/user.model');
+const Staff = require('../models/staff.model');
 const Tenant = require('../models/tenant.model');
 const Role = require('../models/role.model');
 const RolePermission = require('../models/rolePermission.model');
@@ -26,9 +27,10 @@ async function login({ email, password }) {
     throw new ApiError(401, 'Invalid email or password.');
   }
 
-  const [tenant, role] = await Promise.all([
+  const [tenant, role, staff] = await Promise.all([
     Tenant.findById(user.tenantId),
-    Role.findOne({ _id: user.roleId, tenantId: user.tenantId })
+    Role.findOne({ _id: user.roleId, tenantId: user.tenantId }),
+    Staff.findOne({ tenantId: user.tenantId, userId: user._id }).lean()
   ]);
 
   if (!tenant || tenant.status !== 'active') {
@@ -69,6 +71,9 @@ async function login({ email, password }) {
     user: {
       id: user._id,
       email: user.email,
+      name: staff?.name || user.email.split('@')[0],
+      phone: staff?.phone || '',
+      designation: staff?.designation || role.name,
       status: user.status,
       lastLogin: user.lastLogin,
       tenantId: user.tenantId,
@@ -93,9 +98,12 @@ async function getCurrentUserContext(userId) {
     throw new ApiError(404, 'User not found.');
   }
 
-  const rolePermissions = await RolePermission.find({ roleId: user.roleId._id })
-    .populate('permissionId', 'module action description')
-    .lean();
+  const [rolePermissions, staff] = await Promise.all([
+    RolePermission.find({ roleId: user.roleId._id })
+      .populate('permissionId', 'module action description')
+      .lean(),
+    Staff.findOne({ tenantId: user.tenantId._id || user.tenantId, userId: user._id }).lean()
+  ]);
 
   const permissions = rolePermissions
     .filter((rp) => rp.permissionId)
@@ -104,15 +112,87 @@ async function getCurrentUserContext(userId) {
   return {
     id: user._id,
     email: user.email,
+    name: staff?.name || user.email.split('@')[0],
+    phone: staff?.phone || '',
+    designation: staff?.designation || user.roleId?.name || '',
     status: user.status,
     lastLogin: user.lastLogin,
     tenant: user.tenantId,
     role: user.roleId,
+    staff: staff || null,
     permissions
   };
 }
 
+/**
+ * Allow an authenticated user to update their own profile (email, linked staff name/phone, password).
+ */
+async function updateOwnProfile(userId, tenantId, payload = {}) {
+  const user = await User.findOne({ _id: userId, tenantId }).select('+password');
+  if (!user) {
+    throw new ApiError(404, 'User not found.');
+  }
+
+  if (payload.email !== undefined) {
+    const normalizedEmail = String(payload.email).trim().toLowerCase();
+    if (normalizedEmail !== user.email) {
+      const existingEmail = await User.findOne({ email: normalizedEmail, _id: { $ne: user._id } }).lean();
+      if (existingEmail) {
+        throw new ApiError(409, 'Email address is already in use by another account.');
+      }
+      user.email = normalizedEmail;
+    }
+  }
+
+  if (payload.newPassword) {
+    if (!payload.currentPassword) {
+      throw new ApiError(400, 'Current password is required to set a new password.');
+    }
+    const matches = await user.comparePassword(payload.currentPassword);
+    if (!matches) {
+      throw new ApiError(400, 'Current password is incorrect.');
+    }
+    user.password = payload.newPassword;
+  }
+
+  await user.save();
+
+  const role = await Role.findById(user.roleId).lean();
+  let staff = await Staff.findOne({ tenantId, userId: user._id });
+
+  if (payload.name !== undefined || payload.phone !== undefined) {
+    if (staff) {
+      if (payload.name !== undefined) staff.name = payload.name;
+      if (payload.phone !== undefined) staff.phone = payload.phone;
+      await staff.save();
+    } else if (payload.name) {
+      const tenant = await Tenant.findById(tenantId).lean();
+      staff = await Staff.create({
+        tenantId,
+        userId: user._id,
+        name: payload.name,
+        phone: payload.phone || tenant?.phone || '0000000000',
+        designation: role?.name || 'Staff',
+        joiningDate: new Date(),
+        salary: 0,
+        isActive: true
+      });
+    }
+  }
+
+  await recordAuditLog({
+    tenantId,
+    userId: user._id,
+    action: 'UPDATE',
+    module: 'auth',
+    description: `User ${user.email} updated own profile`
+  });
+
+  return getCurrentUserContext(user._id);
+}
+
 module.exports = {
   login,
-  getCurrentUserContext
+  getCurrentUserContext,
+  updateOwnProfile
 };

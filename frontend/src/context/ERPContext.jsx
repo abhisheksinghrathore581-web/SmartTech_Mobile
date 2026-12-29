@@ -163,8 +163,11 @@ export function ERPProvider({ children }) {
           if (profile) {
             const mappedUser = {
               id: profile.id,
-              name: profile.email?.split('@')[0] || 'User',
+              name: profile.name || profile.staff?.name || profile.email?.split('@')[0] || 'User',
               email: profile.email,
+              phone: profile.phone || profile.staff?.phone || '',
+              designation: profile.designation || profile.role?.name || '',
+              lastLogin: profile.lastLogin || null,
               role: profile.role?.name || 'Owner',
               permissions: profile.permissions || [],
               active: profile.status === 'active',
@@ -225,7 +228,7 @@ export function ERPProvider({ children }) {
   const can = useCallback(
     (moduleKey, action = 'view') => {
       if (!currentUser) return false;
-      if (currentUser.role === 'Owner') return true;
+      if (currentUser.role === 'Owner' || currentUser.role === 'Super Admin') return true;
       if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
         const mappedModules = FRONTEND_TO_BACKEND_MODULE[moduleKey] || [moduleKey];
         const mappedAction = FRONTEND_TO_BACKEND_ACTION[action] || action;
@@ -247,8 +250,11 @@ export function ERPProvider({ children }) {
         if (backendUser) {
           const authenticatedUser = {
             id: backendUser.id,
-            name: backendUser.email.split('@')[0],
+            name: backendUser.name || backendUser.email.split('@')[0],
             email: backendUser.email,
+            phone: backendUser.phone || '',
+            designation: backendUser.designation || backendUser.role?.name || '',
+            lastLogin: backendUser.lastLogin || null,
             role: backendUser.role?.name || 'Owner',
             permissions: backendUser.permissions || [],
             active: backendUser.status === 'active',
@@ -302,6 +308,37 @@ export function ERPProvider({ children }) {
     storageService.saveSession(null);
     routerNavigate('/login', { replace: true });
   }, [routerNavigate]);
+
+  const updateProfile = useCallback(
+    async (payload) => {
+      try {
+        const res = await api.auth.updateProfile(payload);
+        const profile = res?.data;
+        if (profile) {
+          const updatedUser = {
+            id: profile.id,
+            name: profile.name || profile.staff?.name || profile.email?.split('@')[0] || 'User',
+            email: profile.email,
+            phone: profile.phone || profile.staff?.phone || '',
+            designation: profile.designation || profile.role?.name || '',
+            lastLogin: profile.lastLogin || null,
+            role: profile.role?.name || currentUser?.role || 'Owner',
+            permissions: profile.permissions || currentUser?.permissions || [],
+            active: profile.status === 'active',
+            backendAuthenticated: true
+          };
+          setCurrentUser(updatedUser);
+          notify(res?.message || 'Profile updated successfully.');
+          return { ok: true, data: updatedUser };
+        }
+        return { ok: false, error: 'Invalid response from server.' };
+      } catch (err) {
+        notify(err.message || 'Failed to update profile.', 'error');
+        return { ok: false, error: err.message };
+      }
+    },
+    [currentUser, notify]
+  );
 
   const addLog = useCallback((prev, actionText) => {
     const entry = {
@@ -1153,6 +1190,7 @@ export function ERPProvider({ children }) {
       login,
       loginAsUser,
       logout,
+      updateProfile,
       notify,
       dismissToast,
       requestConfirm,
@@ -1196,6 +1234,7 @@ export function ERPProvider({ children }) {
       login,
       loginAsUser,
       logout,
+      updateProfile,
       notify,
       dismissToast,
       requestConfirm,

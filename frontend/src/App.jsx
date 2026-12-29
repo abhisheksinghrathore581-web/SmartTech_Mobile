@@ -14,6 +14,7 @@ import { AccountsPage } from './modules/accounts/AccountsPage';
 import { ReportsPage } from './modules/reports/ReportsPage';
 import { StaffPage } from './modules/staff/StaffPage';
 import { SettingsPage } from './modules/settings/SettingsPage';
+import { ProfilePage } from './modules/profile/ProfilePage';
 
 function ModuleRoute({ moduleKey, element }) {
   const { currentUser, can } = useERP();
@@ -80,6 +81,7 @@ function ERPWorkspace() {
           <Route path="/reports/:tab" element={<ModuleRoute moduleKey="reports" element={<ReportsPage />} />} />
           <Route path="/staff" element={<ModuleRoute moduleKey="staff" element={<StaffPage />} />} />
           <Route path="/settings" element={<ModuleRoute moduleKey="settings" element={<SettingsPage />} />} />
+          <Route path="/profile" element={<ProfilePage />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/dashboard" replace />} />

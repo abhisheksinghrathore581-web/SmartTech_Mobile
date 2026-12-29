@@ -18,6 +18,7 @@ import {
   Plus,
   LogOut,
   ChevronDown,
+  User,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { BrandLogo } from '../ui/BrandLogo';
@@ -48,12 +49,14 @@ export function AppShell({ children }) {
   const tenantState = dashboardData?.tenant?.state || state.settings.city;
 
   const visibleNav = NAV_ITEMS.filter((item) => can(item.key, 'view'));
-  const currentNav = NAV_ITEMS.find((i) => i.key === activeModule) || NAV_ITEMS[0];
+  const currentNav =
+    NAV_ITEMS.find((i) => i.key === activeModule) ||
+    (activeModule === 'profile' ? { key: 'profile', label: 'My Profile' } : NAV_ITEMS[0]);
 
   const sidebarContent = (isMobile = false) => {
     const isNarrow = collapsed && !isMobile;
     return (
-      <div className="flex flex-col h-full bg-[#0F172A] text-slate-200 select-none">
+      <div className="flex flex-col h-full bg-[#0F172A] text-slate-200 select-none overflow-hidden">
         {/* Brand Header */}
         <div
           className={`h-[56px] flex items-center border-b border-slate-800 shrink-0 ${
@@ -73,8 +76,8 @@ export function AppShell({ children }) {
           )}
         </div>
 
-        {/* All 10 Modules — Fill 100% of Sidebar Height Evenly with Larger Typography */}
-        <nav className="flex-1 flex flex-col gap-1 p-2.5 overflow-y-auto">
+        {/* All 10 Modules — Fit Cleanly Inside Viewport Without Scrollbars */}
+        <nav className="flex-1 min-h-0 flex flex-col gap-0.5 p-2 overflow-y-auto">
           {visibleNav.map((item) => {
             const Icon = item.icon;
             const targetPath = MODULE_ROUTES[item.key] || '/dashboard';
@@ -85,7 +88,7 @@ export function AppShell({ children }) {
                 onClick={() => setMobileOpen(false)}
                 title={isNarrow ? item.label : undefined}
                 className={({ isActive }) =>
-                  `w-full flex-1 min-h-[44px] flex items-center gap-3 rounded-lg text-[15px] font-semibold tracking-[-0.01em] transition-colors cursor-pointer ${
+                  `w-full flex-1 min-h-[34px] flex items-center gap-3 rounded-lg text-[14px] font-semibold tracking-[-0.01em] transition-colors cursor-pointer ${
                     isNarrow ? 'justify-center px-2' : 'px-3.5'
                   } ${
                     isActive
@@ -96,8 +99,8 @@ export function AppShell({ children }) {
               >
                 {({ isActive }) => (
                   <>
-                    <Icon className={`w-[20px] h-[20px] shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                    {!isNarrow && <span className="whitespace-nowrap truncate leading-none">{item.label}</span>}
+                    <Icon className={`w-[18px] h-[18px] shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
+                    {!isNarrow && <span className="truncate leading-normal py-0.5">{item.label}</span>}
                   </>
                 )}
               </NavLink>
@@ -106,9 +109,9 @@ export function AppShell({ children }) {
         </nav>
 
         {/* Compact Store Info & Collapse Footer */}
-        <div className="border-t border-slate-800 p-2.5 shrink-0 flex flex-col gap-1.5">
+        <div className="border-t border-slate-800 p-2 shrink-0 flex flex-col gap-1">
           {!isNarrow && (
-            <div className="px-3 py-2 rounded-lg bg-slate-800/60">
+            <div className="px-3 py-1.5 rounded-lg bg-slate-800/60">
               <div className="text-[12.5px] font-semibold text-white truncate">{tenantName}</div>
               <div className="text-[11px] text-slate-400 truncate tabular-nums">
                 {tenantState} · Live DB Session
@@ -119,7 +122,7 @@ export function AppShell({ children }) {
             <button
               type="button"
               onClick={() => setCollapsed((c) => !c)}
-              className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer ${
+              className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-[13px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer ${
                 isNarrow ? 'justify-center px-2' : ''
               }`}
             >
@@ -187,7 +190,7 @@ export function AppShell({ children }) {
               </button>
             )}
 
-            {/* User Profile / Role Switcher */}
+            {/* User Profile Menu */}
             <div className="relative">
               <button
                 type="button"
@@ -212,7 +215,33 @@ export function AppShell({ children }) {
                       <div className="text-[12.5px] font-semibold text-slate-900 truncate">{currentUser?.email || currentUser?.name}</div>
                       <div className="text-[11px] text-slate-500">{currentUser?.role}</div>
                     </div>
-                    <div className="pt-1">
+                    <div className="py-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          navigate('profile');
+                        }}
+                        className="w-full text-left px-3 py-2 text-[13px] font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                      >
+                        <User className="w-4 h-4 text-slate-400" />
+                        Profile
+                      </button>
+                      {can('settings', 'view') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            navigate('settings');
+                          }}
+                          className="w-full text-left px-3 py-2 text-[13px] font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Settings className="w-4 h-4 text-slate-400" />
+                          Settings
+                        </button>
+                      )}
+                    </div>
+                    <div className="border-t border-slate-100 pt-1">
                       <button
                         type="button"
                         onClick={() => {

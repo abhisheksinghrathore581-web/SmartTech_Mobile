@@ -1,6 +1,7 @@
 const RolePermission = require('../models/rolePermission.model');
 
 const ROLE_PERMISSION_MATRIX = {
+  'Super Admin': '*',
   Owner: '*',
   Manager: [
     'dashboard:read',

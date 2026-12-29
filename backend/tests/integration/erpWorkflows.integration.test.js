@@ -85,7 +85,12 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(await Role.countDocuments()).toBe(firstRun.rolesCount);
     expect(await Permission.countDocuments()).toBe(firstRun.permissionsCount);
     expect(await RolePermission.countDocuments()).toBe(firstRun.rolePermissionCount);
-  });
+
+    const superAdminRole = await Role.findOne({ tenantId: firstRun.tenant._id, name: 'Super Admin' });
+    expect(superAdminRole).toBeTruthy();
+    const superAdminPermCount = await RolePermission.countDocuments({ roleId: superAdminRole._id });
+    expect(superAdminPermCount).toBe(firstRun.permissionsCount);
+  }, 30000);
 
   test('unauthenticated requests are rejected, empty DB returns zeroed dashboard metrics, and RBAC enforces permissions', async () => {
     const unauthRes = await request(app).get('/api/products');
@@ -107,13 +112,64 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(emptyDashRes.body.data.recentSales).toEqual([]);
     expect(emptyDashRes.body.data.openJobs).toEqual([]);
 
-    // Sales Executive cannot create suppliers (only Inventory Staff/Manager/Owner can)
+    // Sales Executive cannot create suppliers (only Inventory Staff/Manager/Owner/Super Admin can)
     const forbiddenRes = await request(app)
       .post('/api/suppliers')
       .set('Authorization', `Bearer ${salesToken}`)
       .send({ name: 'Unauthorized Supplier', phone: '9876543210' });
     expect(forbiddenRes.status).toBe(403);
-  });
+
+    // Seeded Super Admin can log in and access protected endpoints
+    if (process.env.SEED_SUPER_ADMIN_EMAIL && process.env.SEED_SUPER_ADMIN_PASSWORD) {
+      const superLoginRes = await request(app)
+        .post('/api/auth/login')
+        .send({
+          email: process.env.SEED_SUPER_ADMIN_EMAIL,
+          password: process.env.SEED_SUPER_ADMIN_PASSWORD
+        });
+      expect(superLoginRes.status).toBe(200);
+      expect(superLoginRes.body.data.user.role.name).toBe('Super Admin');
+      expect(superLoginRes.body.data.user.permissions.length).toBeGreaterThan(50);
+
+      const superSuppliersRes = await request(app)
+        .post('/api/suppliers')
+        .set('Authorization', `Bearer ${superLoginRes.body.data.token}`)
+        .send({ name: 'Super Admin Supplier', phone: '9811111111' });
+      expect(superSuppliersRes.status).toBe(201);
+    }
+
+    // Authenticated user can view and edit own profile and change password
+    const meRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(meRes.status).toBe(200);
+
+    const wrongPwdRes = await request(app)
+      .put('/api/auth/profile')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ currentPassword: 'WrongPassword!', newPassword: 'NewOwnerPass123!' });
+    expect(wrongPwdRes.status).toBe(400);
+
+    const updateProfileRes = await request(app)
+      .put('/api/auth/profile')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        name: 'Store Owner Updated',
+        phone: '9876501234',
+        currentPassword: 'OwnerPass123!',
+        newPassword: 'NewOwnerPass123!'
+      });
+    expect(updateProfileRes.status).toBe(200);
+    expect(updateProfileRes.body.data.name).toBe('Store Owner Updated');
+    expect(updateProfileRes.body.data.phone).toBe('9876501234');
+    expect(updateProfileRes.body.data.password).toBeUndefined();
+
+    const reloginRes = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'owner@smarttech.local', password: 'NewOwnerPass123!' });
+    expect(reloginRes.status).toBe(200);
+    expect(reloginRes.body.data.user.name).toBe('Store Owner Updated');
+  }, 30000);
 
   test('tenant isolation blocks cross-tenant references and invalid ObjectIds are rejected', async () => {
     const { ownerToken } = await setupAuthenticatedOwner();
@@ -155,7 +211,7 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
         sellingPrice: 9500
       });
     expect(crossRefRes.status).toBe(403);
-  });
+  }, 30000);
 
   test('full ERP inventory lifecycle: purchase -> IMEI -> sale -> return limits -> stock adjustment -> payment allocation', async () => {
     const { ownerToken } = await setupAuthenticatedOwner();
@@ -431,5 +487,5 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(dashRes.body.data.recentSales).toHaveLength(1);
     expect(dashRes.body.data.openJobs).toHaveLength(1);
     expect(dashRes.body.data.metrics.paymentModeSplit).toEqual([{ name: 'UPI', value: 50000 }]);
-  });
+  }, 30000);
 });

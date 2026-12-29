@@ -130,6 +130,7 @@ export const authApi = {
     return res;
   },
   getMe: () => apiClient.get('/auth/me'),
+  updateProfile: (payload) => apiClient.put('/auth/profile', payload),
   logout: () => {
     clearAuthToken();
   }

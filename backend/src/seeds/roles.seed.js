@@ -2,6 +2,11 @@ const Role = require('../models/role.model');
 
 const PREDEFINED_ROLES = [
   {
+    name: 'Super Admin',
+    description: 'Platform super administrator with full access across all modules, settings, and RBAC controls',
+    isActive: true
+  },
+  {
     name: 'Owner',
     description: 'Full store owner access across all modules and settings',
     isActive: true
