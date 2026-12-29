@@ -36,10 +36,13 @@ export const NAV_ITEMS = [
 ];
 
 export function AppShell({ children }) {
-  const { state, currentUser, activeModule, navigate, can, loginAsUser, logout } = useERP();
+  const { state, currentUser, dashboardData, activeModule, navigate, can, logout } = useERP();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+
+  const tenantName = dashboardData?.tenant?.businessName || state.settings.shopName;
+  const tenantState = dashboardData?.tenant?.state || state.settings.city;
 
   const visibleNav = NAV_ITEMS.filter((item) => can(item.key, 'view'));
   const currentNav = NAV_ITEMS.find((i) => i.key === activeModule) || NAV_ITEMS[0];
@@ -102,9 +105,9 @@ export function AppShell({ children }) {
         <div className="border-t border-slate-800 p-2.5 shrink-0 flex flex-col gap-1.5">
           {!isNarrow && (
             <div className="px-3 py-2 rounded-lg bg-slate-800/60">
-              <div className="text-[12.5px] font-semibold text-white truncate">{state.settings.shopName}</div>
+              <div className="text-[12.5px] font-semibold text-white truncate">{tenantName}</div>
               <div className="text-[11px] text-slate-400 truncate tabular-nums">
-                {state.settings.city} · FY {state.settings.financialYear}
+                {tenantState} · Live DB Session
               </div>
             </div>
           )}
@@ -201,28 +204,11 @@ export function AppShell({ children }) {
                 <>
                   <div className="fixed inset-0 z-10" onClick={() => setUserMenuOpen(false)} />
                   <div className="absolute right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-lg shadow-lg z-20 py-1.5">
-                    <div className="px-3 py-1.5 border-b border-slate-100">
-                      <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide">Switch Demo Role</div>
+                    <div className="px-3 py-2 border-b border-slate-100">
+                      <div className="text-[12.5px] font-semibold text-slate-900 truncate">{currentUser?.email || currentUser?.name}</div>
+                      <div className="text-[11px] text-slate-500">{currentUser?.role}</div>
                     </div>
-                    {state.staff
-                      .filter((s) => s.active)
-                      .map((u) => (
-                        <button
-                          key={u.id}
-                          type="button"
-                          onClick={() => {
-                            loginAsUser(u.id);
-                            setUserMenuOpen(false);
-                          }}
-                          className={`w-full text-left px-3 py-2 text-[13px] hover:bg-slate-50 cursor-pointer flex items-center justify-between ${
-                            currentUser?.id === u.id ? 'text-[#1D4ED8] font-semibold bg-blue-50/60' : 'text-slate-700'
-                          }`}
-                        >
-                          <span>{u.name}</span>
-                          <span className="text-[11px] text-slate-500 font-normal">{u.role}</span>
-                        </button>
-                      ))}
-                    <div className="border-t border-slate-100 mt-1 pt-1">
+                    <div className="pt-1">
                       <button
                         type="button"
                         onClick={() => {

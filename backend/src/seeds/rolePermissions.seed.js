@@ -3,6 +3,7 @@ const RolePermission = require('../models/rolePermission.model');
 const ROLE_PERMISSION_MATRIX = {
   Owner: '*',
   Manager: [
+    'dashboard:read',
     'tenant:read',
     'tenant_setting:read',
     'tenant_setting:update',
@@ -29,6 +30,7 @@ const ROLE_PERMISSION_MATRIX = {
     'audit_log:read'
   ],
   'Sales Executive': [
+    'dashboard:read',
     'brand:read',
     'category:read',
     'product:read',
@@ -41,6 +43,7 @@ const ROLE_PERMISSION_MATRIX = {
     'service_job:create', 'service_job:read'
   ],
   'Inventory Staff': [
+    'dashboard:read',
     'brand:create', 'brand:read', 'brand:update',
     'category:create', 'category:read', 'category:update',
     'product:create', 'product:read', 'product:update',
@@ -52,6 +55,7 @@ const ROLE_PERMISSION_MATRIX = {
     'stock_movement:read'
   ],
   'Service Technician': [
+    'dashboard:read',
     'customer:read',
     'product:read',
     'imei:read',
@@ -59,6 +63,7 @@ const ROLE_PERMISSION_MATRIX = {
     'service_job:create', 'service_job:read', 'service_job:update'
   ],
   Accountant: [
+    'dashboard:read',
     'customer:read',
     'supplier:read',
     'purchase:read',

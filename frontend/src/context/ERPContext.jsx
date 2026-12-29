@@ -1,10 +1,60 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { storageService } from '../services/storageService';
+import { api, getAuthToken, clearAuthToken } from '../services/api';
 import { generateId, todayISO, round2 } from '../utils/format';
 import { isValidIMEI } from '../utils/gst';
 import { getInvoiceTotals, getPurchaseTotals } from '../services/erpCalculations';
 
 const ERPContext = createContext(null);
+const BACKEND_USER_STORAGE_KEY = 'smarttech_mobile_erp_backend_user_v1';
+
+const FRONTEND_TO_BACKEND_MODULE = {
+  dashboard: ['dashboard'],
+  master_data: ['product', 'brand', 'category', 'customer', 'supplier'],
+  purchases: ['purchase', 'purchase_return'],
+  inventory: ['stock_adjustment', 'stock_movement', 'imei', 'product'],
+  sales: ['sales', 'sales_return'],
+  warranty: ['service_job'],
+  accounts: ['payment', 'payment_allocation', 'expense'],
+  reports: ['sales', 'purchase', 'audit_log'],
+  staff: ['staff', 'user', 'role'],
+  settings: ['tenant', 'tenant_setting']
+};
+
+const FRONTEND_TO_BACKEND_ACTION = {
+  view: 'read',
+  create: 'create',
+  edit: 'update',
+  update: 'update',
+  delete: 'delete',
+  confirm: 'create',
+  cancel: 'update',
+  return: 'create',
+  adjust: 'create',
+  discount: 'create',
+  export: 'read'
+};
+
+function loadStoredBackendUser() {
+  try {
+    const raw = localStorage.getItem(BACKEND_USER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredBackendUser(user) {
+  try {
+    if (user) {
+      localStorage.setItem(BACKEND_USER_STORAGE_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(BACKEND_USER_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function nextDocNumber(prefix, list, field) {
   const regex = /(\d+)$/;
@@ -20,15 +70,14 @@ function nextDocNumber(prefix, list, field) {
 export function ERPProvider({ children }) {
   const [state, setState] = useState(() => storageService.loadState());
   const [currentUser, setCurrentUser] = useState(() => {
-    const loaded = storageService.loadState();
-    const session = storageService.loadSession();
-    if (session?.userId) {
-      const found = loaded.staff.find((u) => u.id === session.userId && u.active);
-      if (found) return found;
-    }
-    // Default auto-login as Owner so the ERP is immediately usable on first load
-    return loaded.staff[0] || null;
+    const token = getAuthToken();
+    const backendUser = token ? loadStoredBackendUser() : null;
+    return backendUser || null;
   });
+  const [backendHealth, setBackendHealth] = useState('checking');
+  const [dashboardData, setDashboardData] = useState(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardError, setDashboardError] = useState(null);
   const [activeModule, setActiveModule] = useState('dashboard');
   const [moduleSubIntent, setModuleSubIntent] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -39,8 +88,94 @@ export function ERPProvider({ children }) {
   }, [state]);
 
   useEffect(() => {
-    storageService.saveSession(currentUser);
+    if (currentUser?.backendAuthenticated) {
+      saveStoredBackendUser(currentUser);
+      storageService.saveSession(null);
+    } else {
+      saveStoredBackendUser(null);
+      storageService.saveSession(currentUser);
+    }
   }, [currentUser]);
+
+  const checkBackendHealth = useCallback(async () => {
+    try {
+      await api.health.check();
+      setBackendHealth('online');
+      return true;
+    } catch {
+      setBackendHealth('offline');
+      return false;
+    }
+  }, []);
+
+  const refreshDashboard = useCallback(async () => {
+    if (!getAuthToken()) {
+      setDashboardData(null);
+      setDashboardError(null);
+      return null;
+    }
+
+    setDashboardLoading(true);
+    setDashboardError(null);
+    try {
+      const res = await api.dashboard.get();
+      setBackendHealth('online');
+      setDashboardData(res?.data || null);
+      return res?.data || null;
+    } catch (err) {
+      if (!err.status) {
+        setBackendHealth('offline');
+      } else if (err.status === 401) {
+        clearAuthToken();
+        saveStoredBackendUser(null);
+        setDashboardData(null);
+      }
+      setDashboardError(err.message || 'Failed to load live dashboard data.');
+      return null;
+    } finally {
+      setDashboardLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const healthy = await checkBackendHealth();
+      if (!active) return;
+
+      const token = getAuthToken();
+      if (healthy && token) {
+        try {
+          const meRes = await api.auth.getMe();
+          if (!active) return;
+          const profile = meRes?.data;
+          if (profile) {
+            const mappedUser = {
+              id: profile.id,
+              name: profile.email?.split('@')[0] || 'User',
+              email: profile.email,
+              role: profile.role?.name || 'Owner',
+              permissions: profile.permissions || [],
+              active: profile.status === 'active',
+              backendAuthenticated: true
+            };
+            setCurrentUser(mappedUser);
+            await refreshDashboard();
+          }
+        } catch (err) {
+          if (!active) return;
+          if (err && err.status === 401) {
+            clearAuthToken();
+            saveStoredBackendUser(null);
+            setCurrentUser(null);
+          }
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [checkBackendHealth, refreshDashboard]);
 
   const notify = useCallback((message, type = 'success') => {
     const id = generateId('toast');
@@ -76,32 +211,63 @@ export function ERPProvider({ children }) {
     (moduleKey, action = 'view') => {
       if (!currentUser) return false;
       if (currentUser.role === 'Owner') return true;
+      if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
+        const mappedModules = FRONTEND_TO_BACKEND_MODULE[moduleKey] || [moduleKey];
+        const mappedAction = FRONTEND_TO_BACKEND_ACTION[action] || action;
+        return mappedModules.some((m) => currentUser.permissions.includes(`${m}:${mappedAction}`));
+      }
       const perms = state.rolePermissions?.[currentUser.role]?.[moduleKey] || [];
       return perms.includes(action);
     },
     [currentUser, state.rolePermissions]
   );
 
-  // Auth actions
+  // Auth actions — strictly authenticate against backend JWT API
   const login = useCallback(
-    (email, password) => {
-      const user = state.staff.find(
-        (u) => u.email.toLowerCase() === String(email || '').trim().toLowerCase() && u.password === password
-      );
-      if (!user) return { ok: false, error: 'Invalid email or password.' };
-      if (!user.active) return { ok: false, error: 'This staff account is deactivated.' };
-      setCurrentUser(user);
-      setActiveModule('dashboard');
-      notify(`Signed in as ${user.name} (${user.role})`);
-      return { ok: true };
+    async (email, password) => {
+      const normalizedEmail = String(email || '').trim().toLowerCase();
+      try {
+        const res = await api.auth.login({ email: normalizedEmail, password });
+        const backendUser = res?.data?.user;
+        if (backendUser) {
+          const authenticatedUser = {
+            id: backendUser.id,
+            name: backendUser.email.split('@')[0],
+            email: backendUser.email,
+            role: backendUser.role?.name || 'Owner',
+            permissions: backendUser.permissions || [],
+            active: backendUser.status === 'active',
+            backendAuthenticated: true
+          };
+          setBackendHealth('online');
+          setCurrentUser(authenticatedUser);
+          setActiveModule('dashboard');
+          notify(`Signed in as ${authenticatedUser.email} (${authenticatedUser.role})`);
+          await refreshDashboard();
+          return { ok: true };
+        }
+        return { ok: false, error: 'Invalid response from authentication server.' };
+      } catch (err) {
+        if (!err.status) {
+          setBackendHealth('offline');
+          return {
+            ok: false,
+            error: 'Cannot reach backend server at http://localhost:5000. Ensure backend is running.'
+          };
+        }
+        return { ok: false, error: err.message || 'Invalid email or password.' };
+      }
     },
-    [state.staff, notify]
+    [notify, refreshDashboard]
   );
 
   const loginAsUser = useCallback(
     (userId) => {
       const user = state.staff.find((u) => u.id === userId && u.active);
       if (!user) return;
+      clearAuthToken();
+      saveStoredBackendUser(null);
+      setDashboardData(null);
       setCurrentUser(user);
       const allowed = user.role === 'Owner' || (state.rolePermissions?.[user.role]?.[activeModule] || []).includes('view');
       if (!allowed) setActiveModule('dashboard');
@@ -111,6 +277,10 @@ export function ERPProvider({ children }) {
   );
 
   const logout = useCallback(() => {
+    api.auth.logout();
+    saveStoredBackendUser(null);
+    setDashboardData(null);
+    setDashboardError(null);
     setCurrentUser(null);
     storageService.saveSession(null);
   }, []);
@@ -949,6 +1119,12 @@ export function ERPProvider({ children }) {
     () => ({
       state,
       currentUser,
+      backendHealth,
+      dashboardData,
+      dashboardLoading,
+      dashboardError,
+      refreshDashboard,
+      checkBackendHealth,
       activeModule,
       moduleSubIntent,
       toasts,
@@ -986,6 +1162,12 @@ export function ERPProvider({ children }) {
     [
       state,
       currentUser,
+      backendHealth,
+      dashboardData,
+      dashboardLoading,
+      dashboardError,
+      refreshDashboard,
+      checkBackendHealth,
       activeModule,
       moduleSubIntent,
       toasts,

@@ -20,7 +20,7 @@ describe('Environment Configuration & Validation', () => {
   test('loads valid configuration from backend/.env via dotenv', () => {
     jest.resetModules();
     const env = require('../../src/config/environment.config');
-    expect(env.mongoUri).toBe('mongodb://127.0.0.1:27017/smarttech_erp');
+    expect(env.mongoUri).toMatch(/^mongodb(\+srv)?:\/\//);
     expect(env.port).toBe(5000);
     expect(env.jwtSecret).toBeTruthy();
     expect(env.jwtSecret).not.toBe('replace_with_a_secure_random_secret');

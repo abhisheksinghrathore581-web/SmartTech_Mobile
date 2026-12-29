@@ -117,6 +117,10 @@ export const healthApi = {
   check: () => apiClient.get('/health')
 };
 
+export const dashboardApi = {
+  get: () => apiClient.get('/dashboard')
+};
+
 export const authApi = {
   async login(credentials) {
     const res = await apiClient.post('/auth/login', credentials);
@@ -221,6 +225,7 @@ export const auditLogApi = createResourceApi('/audit-logs', {
 export const api = {
   client: apiClient,
   health: healthApi,
+  dashboard: dashboardApi,
   auth: authApi,
   tenant: tenantApi,
   tenantSettings: tenantSettingApi,

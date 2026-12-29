@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -8,43 +8,83 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Plus, ArrowRight, ShoppingBag, ReceiptIndianRupee, ShieldCheck, Boxes } from 'lucide-react';
+import { Plus, ArrowRight, ShoppingBag, ReceiptIndianRupee, ShieldCheck, Boxes, RefreshCw } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import { computeDashboardMetrics, getInvoicePaymentStatus } from '../../services/erpCalculations';
 import { formatDate, formatINR } from '../../utils/format';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatCard } from '../../components/ui/StatCard';
 import { StatusText } from '../../components/ui/StatusText';
 
+const EMPTY_METRICS = {
+  todaySales: 0,
+  todayInvoices: 0,
+  netSales: 0,
+  totalRevenue: 0,
+  salesReturnTotal: 0,
+  netPurchases: 0,
+  grossProfit: 0,
+  totalExpenses: 0,
+  netProfit: 0,
+  outputGst: 0,
+  inputGst: 0,
+  netGstPayable: 0,
+  totalReceivables: 0,
+  totalPayables: 0,
+  stockValue: 0,
+  totalStockUnits: 0,
+  lowStockProducts: [],
+  activeWarranties: 0,
+  confirmedSalesCount: 0,
+  draftSalesCount: 0,
+  imeisInStock: 0,
+  imeisSold: 0,
+  monthlyTrend: [],
+  categorySplit: [],
+  paymentModeSplit: [],
+};
+
 export function DashboardPage() {
-  const { state, navigate, can } = useERP();
-  const metrics = useMemo(() => computeDashboardMetrics(state), [state]);
+  const {
+    dashboardData,
+    dashboardLoading,
+    dashboardError,
+    refreshDashboard,
+    navigate,
+    can,
+  } = useERP();
 
-  const recentSales = useMemo(() => {
-    return [...state.sales]
-      .sort((a, b) => new Date(b.createdAt || b.date) - new Date(a.createdAt || a.date))
-      .slice(0, 6)
-      .map((inv) => ({
-        ...inv,
-        payInfo: getInvoicePaymentStatus(inv, state.payments, state.salesReturns, state.settings),
-      }));
-  }, [state.sales, state.payments, state.salesReturns, state.settings]);
+  useEffect(() => {
+    refreshDashboard();
+  }, [refreshDashboard]);
 
-  const openJobs = useMemo(
-    () =>
-      state.warranties
-        .filter((w) => !['Delivered', 'Replaced', 'Cancelled'].includes(w.status))
-        .slice(0, 4),
-    [state.warranties]
-  );
+  const metrics = dashboardData?.metrics || EMPTY_METRICS;
+  const recentSales = dashboardData?.recentSales || [];
+  const openJobs = dashboardData?.openJobs || [];
+  const storeName = dashboardData?.tenant?.businessName || 'SmartTech Mobile';
+  const storeLocation = dashboardData?.tenant?.state || 'Store';
+
+  const statusText = dashboardLoading
+    ? 'Fetching live data from MongoDB...'
+    : dashboardError
+      ? `Backend connection error: ${dashboardError}`
+      : 'Live figures from MongoDB';
 
   return (
     <div>
       <PageHeader
         title="Dashboard"
-        subtitle={`${state.settings.shopName}, ${state.settings.city} · Financial Year ${state.settings.financialYear} · Live figures from actual transactions`}
+        subtitle={`${storeName}${storeLocation ? `, ${storeLocation}` : ''} · ${statusText}`}
         actions={
           <>
+            <button
+              type="button"
+              onClick={refreshDashboard}
+              disabled={dashboardLoading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${dashboardLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
             {can('purchases', 'create') && (
               <button
                 type="button"
@@ -68,6 +108,19 @@ export function DashboardPage() {
           </>
         }
       />
+
+      {dashboardError && (
+        <div className="mb-5 px-4 py-3 rounded-lg border border-red-200 bg-red-50 text-[13px] text-red-700 flex items-center justify-between gap-3">
+          <span>Unable to fetch dashboard data from backend: {dashboardError}</span>
+          <button
+            type="button"
+            onClick={refreshDashboard}
+            className="px-3 py-1 rounded-md bg-white border border-red-200 text-red-700 font-medium hover:bg-red-100 cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
@@ -247,32 +300,40 @@ export function DashboardPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-[13px]">
-                {recentSales.map((inv) => (
-                  <tr
-                    key={inv.id}
-                    onClick={() => navigate('sales', { viewInvoiceId: inv.id })}
-                    className="hover:bg-slate-50 cursor-pointer transition-colors"
-                  >
-                    <td className="px-4 py-2.5 font-mono text-[12.5px] font-medium text-[#1D4ED8] whitespace-nowrap">
-                      {inv.invoiceNumber}
-                    </td>
-                    <td className="px-4 py-2.5 text-slate-800 truncate max-w-[180px]">{inv.customerName}</td>
-                    <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">{formatDate(inv.date)}</td>
-                    <td className="px-4 py-2.5 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">
-                      {formatINR(inv.payInfo.grandTotal)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap text-slate-600">
-                      {inv.payInfo.balance > 0 ? (
-                        <span className="text-red-700 font-medium">{formatINR(inv.payInfo.balance)}</span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <StatusText status={inv.payInfo.label} />
+                {recentSales.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-[13px] text-slate-500">
+                      No invoices recorded in database yet.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  recentSales.map((inv) => (
+                    <tr
+                      key={inv.id}
+                      onClick={() => navigate('sales', { viewInvoiceId: inv.id })}
+                      className="hover:bg-slate-50 cursor-pointer transition-colors"
+                    >
+                      <td className="px-4 py-2.5 font-mono text-[12.5px] font-medium text-[#1D4ED8] whitespace-nowrap">
+                        {inv.invoiceNumber}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-800 truncate max-w-[180px]">{inv.customerName}</td>
+                      <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">{formatDate(inv.date)}</td>
+                      <td className="px-4 py-2.5 text-right font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                        {formatINR(inv.payInfo.grandTotal)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap text-slate-600">
+                        {inv.payInfo.balance > 0 ? (
+                          <span className="text-red-700 font-medium">{formatINR(inv.payInfo.balance)}</span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusText status={inv.payInfo.label} />
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

@@ -87,12 +87,25 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(await RolePermission.countDocuments()).toBe(firstRun.rolePermissionCount);
   });
 
-  test('unauthenticated requests are rejected and RBAC enforces role permissions', async () => {
+  test('unauthenticated requests are rejected, empty DB returns zeroed dashboard metrics, and RBAC enforces permissions', async () => {
     const unauthRes = await request(app).get('/api/products');
     expect(unauthRes.status).toBe(401);
 
-    const { ownerLoginBody, salesToken } = await setupAuthenticatedOwner();
+    const { ownerLoginBody, ownerToken, salesToken } = await setupAuthenticatedOwner();
     expect(ownerLoginBody.data.user.password).toBeUndefined();
+
+    // Freshly seeded empty DB must return zeros and empty lists on /api/dashboard
+    const emptyDashRes = await request(app)
+      .get('/api/dashboard')
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(emptyDashRes.status).toBe(200);
+    expect(emptyDashRes.body.data.metrics.netSales).toBe(0);
+    expect(emptyDashRes.body.data.metrics.netPurchases).toBe(0);
+    expect(emptyDashRes.body.data.metrics.stockValue).toBe(0);
+    expect(emptyDashRes.body.data.metrics.totalReceivables).toBe(0);
+    expect(emptyDashRes.body.data.metrics.netProfit).toBe(0);
+    expect(emptyDashRes.body.data.recentSales).toEqual([]);
+    expect(emptyDashRes.body.data.openJobs).toEqual([]);
 
     // Sales Executive cannot create suppliers (only Inventory Staff/Manager/Owner can)
     const forbiddenRes = await request(app)
@@ -377,5 +390,46 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(updatedSaleRes.body.data.paidAmount).toBe(70000);
     expect(updatedSaleRes.body.data.balanceAmount).toBe(12600);
     expect(updatedSaleRes.body.data.paymentStatus).toBe('partial');
+
+    // 7. Record an expense and service job, then verify /api/dashboard live summary
+    const expenseRes = await request(app)
+      .post('/api/expenses')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        category: 'Shop Rent',
+        description: 'Monthly showroom rent',
+        amount: 5000,
+        paymentMode: 'bank_transfer'
+      });
+    expect(expenseRes.status).toBe(201);
+
+    const jobRes = await request(app)
+      .post('/api/service-jobs')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        customerId,
+        imeiId: imei1Id,
+        jobNumber: 'JOB-2026-001',
+        warrantyType: 'store_warranty',
+        issue: 'Display check',
+        status: 'diagnosing'
+      });
+    expect(jobRes.status).toBe(201);
+
+    const unauthDashRes = await request(app).get('/api/dashboard');
+    expect(unauthDashRes.status).toBe(401);
+
+    const dashRes = await request(app)
+      .get('/api/dashboard')
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(dashRes.status).toBe(200);
+    expect(dashRes.body.success).toBe(true);
+    expect(dashRes.body.data.tenant.businessName).toBe('SmartTech Mobile');
+    expect(dashRes.body.data.metrics.confirmedSalesCount).toBe(1);
+    expect(dashRes.body.data.metrics.totalExpenses).toBe(5000);
+    expect(dashRes.body.data.metrics.activeWarranties).toBe(1);
+    expect(dashRes.body.data.recentSales).toHaveLength(1);
+    expect(dashRes.body.data.openJobs).toHaveLength(1);
+    expect(dashRes.body.data.metrics.paymentModeSplit).toEqual([{ name: 'UPI', value: 50000 }]);
   });
 });

@@ -1,6 +1,7 @@
 const Permission = require('../models/permission.model');
 
 const MODULE_ACTIONS = {
+  dashboard: ['read'],
   tenant: ['read', 'update'],
   tenant_setting: ['read', 'update'],
   role: ['create', 'read', 'update', 'delete'],
