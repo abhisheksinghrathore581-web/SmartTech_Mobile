@@ -713,5 +713,23 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(cancelRes.body.data.status).toBe('cancelled');
     expect((await Product.findById(productId)).currentStock).toBe(1);
     expect((await IMEI.findOne({ imeiNumber: '354444444444444' })).status).toBe('returned_to_supplier');
+
+    // 10. Verify Inventory enriched IMEI registry & stock adjustment logs
+    const [imeiListRes, adjListRes] = await Promise.all([
+      request(app).get('/api/imeis').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/stock-adjustments').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+    expect(imeiListRes.status).toBe(200);
+    const tracked353 = imeiListRes.body.data.find((i) => i.imeiNumber === '353333333333333');
+    expect(tracked353.productName).toBe('Galaxy S24');
+    expect(tracked353.purchaseNumber).toBe('PO-2026-002');
+    expect(tracked353.supplierName).toBe('Mobile Hub Distro');
+
+    expect(adjListRes.status).toBe(200);
+    expect(adjListRes.body.data).toHaveLength(1);
+    expect(adjListRes.body.data[0].productName).toBe('Galaxy S24');
+    expect(adjListRes.body.data[0].previousQty).toBe(1);
+    expect(adjListRes.body.data[0].delta).toBe(-1);
+    expect(adjListRes.body.data[0].newQty).toBe(0);
   }, 30000);
 });

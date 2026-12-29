@@ -2,6 +2,7 @@ const IMEI = require('../models/imei.model');
 const PurchaseItem = require('../models/purchaseItem.model');
 const Purchase = require('../models/purchase.model');
 const Product = require('../models/product.model');
+const SalesItemIMEI = require('../models/salesItemIMEI.model');
 const { ApiError } = require('../utils/apiResponse.util');
 const { assertValidObjectId } = require('../utils/referenceValidator.util');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination.util');
@@ -119,7 +120,14 @@ async function listImeis(tenantId, query = {}) {
       .populate({
         path: 'purchaseItemId',
         select: 'purchaseId productId unitPrice',
-        populate: { path: 'productId', select: 'name sku variant' }
+        populate: [
+          { path: 'productId', select: 'name sku variant warrantyMonths' },
+          {
+            path: 'purchaseId',
+            select: 'purchaseNumber purchaseDate supplierId',
+            populate: { path: 'supplierId', select: 'name' }
+          }
+        ]
       })
       .sort(sort)
       .skip(skip)
@@ -128,7 +136,63 @@ async function listImeis(tenantId, query = {}) {
     IMEI.countDocuments(filter)
   ]);
 
-  return { items, meta: buildPaginationMeta(total, page, limit) };
+  const imeiIds = items.map((i) => i._id);
+  const saleLinks = imeiIds.length > 0
+    ? await SalesItemIMEI.find({ imeiId: { $in: imeiIds } })
+        .populate({
+          path: 'salesItemId',
+          select: 'salesId',
+          populate: {
+            path: 'salesId',
+            select: 'invoiceNumber invoiceDate customerId status',
+            populate: { path: 'customerId', select: 'name' }
+          }
+        })
+        .sort({ createdAt: -1 })
+        .lean()
+    : [];
+
+  const saleByImeiId = new Map();
+  for (const link of saleLinks) {
+    const key = String(link.imeiId);
+    const sale = link.salesItemId?.salesId;
+    if (!saleByImeiId.has(key) && sale && sale.status !== 'cancelled') {
+      saleByImeiId.set(key, sale);
+    }
+  }
+
+  const enrichedItems = items.map((item) => {
+    const product = item.purchaseItemId?.productId;
+    const purchase = item.purchaseItemId?.purchaseId;
+    const sale =
+      item.status !== 'in_stock' && item.status !== 'returned_to_supplier'
+        ? saleByImeiId.get(String(item._id))
+        : null;
+
+    let warrantyExpiry = null;
+    const months = Number(product?.warrantyMonths) || 0;
+    if (sale?.invoiceDate && months > 0) {
+      const d = new Date(sale.invoiceDate);
+      d.setMonth(d.getMonth() + months);
+      warrantyExpiry = d.toISOString();
+    }
+
+    return {
+      ...item,
+      productName: product?.name || '',
+      sku: product?.sku || '',
+      variant: product?.variant || '',
+      purchaseNumber: purchase?.purchaseNumber || '',
+      purchaseDate: purchase?.purchaseDate || null,
+      supplierName: purchase?.supplierId?.name || '',
+      invoiceNumber: sale?.invoiceNumber || '',
+      saleDate: sale?.invoiceDate || null,
+      customerName: sale?.customerId?.name || '',
+      warrantyExpiry
+    };
+  });
+
+  return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
 
 async function getImeiById(tenantId, imeiId) {

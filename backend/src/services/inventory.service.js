@@ -176,7 +176,7 @@ async function listStockAdjustments(tenantId, query = {}) {
 
   const [items, total] = await Promise.all([
     StockAdjustment.find(filter)
-      .populate('productId', 'name sku variant')
+      .populate('productId', 'name sku variant currentStock')
       .populate('userId', 'email')
       .sort(sort)
       .skip(skip)
@@ -185,7 +185,39 @@ async function listStockAdjustments(tenantId, query = {}) {
     StockAdjustment.countDocuments(filter)
   ]);
 
-  return { items, meta: buildPaginationMeta(total, page, limit) };
+  const adjIds = items.map((a) => a._id);
+  const movements = adjIds.length > 0
+    ? await StockMovement.find({
+        tenantId,
+        referenceType: 'StockAdjustment',
+        referenceId: { $in: adjIds }
+      }).lean()
+    : [];
+
+  const movementByAdjId = new Map(movements.map((m) => [String(m.referenceId), m]));
+
+  const enrichedItems = items.map((adj) => {
+    const isAddition = adj.adjustmentType === 'increase' || adj.adjustmentType === 'opening';
+    const delta = isAddition ? adj.quantity : -adj.quantity;
+    const movement = movementByAdjId.get(String(adj._id));
+    const newQty = movement ? movement.balanceAfter : adj.productId?.currentStock ?? null;
+    const previousQty =
+      movement && newQty !== null
+        ? (isAddition ? newQty - adj.quantity : newQty + adj.quantity)
+        : null;
+
+    return {
+      ...adj,
+      productName: adj.productId?.name || '',
+      variant: adj.productId?.variant || '',
+      delta,
+      previousQty,
+      newQty,
+      userName: adj.userId?.email || ''
+    };
+  });
+
+  return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
 
 async function getStockAdjustmentById(tenantId, id) {

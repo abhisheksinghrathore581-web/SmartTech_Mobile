@@ -18,10 +18,12 @@ const TONE_MAP = {
   waiting_parts: 'text-amber-700',
   'waiting parts': 'text-amber-700',
   warranty_hold: 'text-amber-700',
+  in_service: 'text-amber-700',
   low_stock: 'text-amber-700',
   // Danger
   unpaid: 'text-red-700',
   cancelled: 'text-red-700',
+  damaged: 'text-red-700',
   out_of_stock: 'text-red-700',
   inactive: 'text-slate-500',
   returned: 'text-amber-700',
