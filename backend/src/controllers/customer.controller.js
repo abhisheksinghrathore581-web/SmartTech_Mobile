@@ -1,6 +1,8 @@
 const Customer = require('../models/customer.model');
 const Sales = require('../models/sales.model');
 const SalesReturn = require('../models/salesReturn.model');
+const Payment = require('../models/payment.model');
+const PaymentAllocation = require('../models/paymentAllocation.model');
 const ServiceJob = require('../models/serviceJob.model');
 const asyncHandler = require('../utils/asyncHandler.util');
 const { ApiError, sendSuccess, sendCreated } = require('../utils/apiResponse.util');
@@ -22,27 +24,60 @@ const listCustomers = asyncHandler(async (req, res) => {
   ]);
 
   const customerIds = items.map((c) => c._id);
-  const activeSales = customerIds.length > 0
-    ? await Sales.find({
-        tenantId: req.tenantId,
-        customerId: { $in: customerIds },
-        status: { $in: ['completed', 'partially_returned', 'returned'] }
-      }).lean()
-    : [];
+  const [activeSales, completedReceipts] = customerIds.length > 0
+    ? await Promise.all([
+        Sales.find({
+          tenantId: req.tenantId,
+          customerId: { $in: customerIds },
+          status: { $in: ['completed', 'partially_returned', 'returned'] }
+        }).lean(),
+        Payment.find({
+          tenantId: req.tenantId,
+          partyType: 'Customer',
+          partyId: { $in: customerIds },
+          paymentType: 'receipt',
+          status: 'completed'
+        }).lean()
+      ])
+    : [[], []];
 
   const activeSaleIds = activeSales.map((s) => s._id);
-  const salesReturns = activeSaleIds.length > 0
-    ? await SalesReturn.find({
-        tenantId: req.tenantId,
-        salesId: { $in: activeSaleIds },
-        status: { $ne: 'cancelled' }
-      }).lean()
-    : [];
+  const receiptIds = completedReceipts.map((p) => p._id);
+  const [salesReturns, receiptAllocations] = await Promise.all([
+    activeSaleIds.length > 0
+      ? SalesReturn.find({
+          tenantId: req.tenantId,
+          salesId: { $in: activeSaleIds },
+          status: { $ne: 'cancelled' }
+        }).lean()
+      : [],
+    receiptIds.length > 0
+      ? PaymentAllocation.find({ paymentId: { $in: receiptIds } }).lean()
+      : []
+  ]);
 
   const returnedBySaleId = new Map();
   for (const sr of salesReturns) {
     const key = String(sr.salesId);
     returnedBySaleId.set(key, round2((returnedBySaleId.get(key) || 0) + sr.grandTotal));
+  }
+
+  const allocatedByPaymentId = new Map();
+  for (const alloc of receiptAllocations) {
+    const key = String(alloc.paymentId);
+    allocatedByPaymentId.set(key, round2((allocatedByPaymentId.get(key) || 0) + alloc.allocatedAmount));
+  }
+
+  const unallocatedCreditByCustomerId = new Map();
+  for (const pay of completedReceipts) {
+    const unallocated = Math.max(0, round2(pay.amount - (allocatedByPaymentId.get(String(pay._id)) || 0)));
+    if (unallocated > 0) {
+      const custKey = String(pay.partyId);
+      unallocatedCreditByCustomerId.set(
+        custKey,
+        round2((unallocatedCreditByCustomerId.get(custKey) || 0) + unallocated)
+      );
+    }
   }
 
   const dueByCustomerId = new Map();
@@ -54,10 +89,15 @@ const listCustomers = asyncHandler(async (req, res) => {
     dueByCustomerId.set(custKey, round2((dueByCustomerId.get(custKey) || 0) + remaining));
   }
 
-  const enrichedItems = items.map((customer) => ({
-    ...customer,
-    balance: round2((Number(customer.openingBalance) || 0) + (dueByCustomerId.get(String(customer._id)) || 0))
-  }));
+  const enrichedItems = items.map((customer) => {
+    const custKey = String(customer._id);
+    const due = dueByCustomerId.get(custKey) || 0;
+    const unallocatedCredit = unallocatedCreditByCustomerId.get(custKey) || 0;
+    return {
+      ...customer,
+      balance: round2((Number(customer.openingBalance) || 0) + due - unallocatedCredit)
+    };
+  });
 
   return sendSuccess(res, {
     message: 'Customers retrieved.',

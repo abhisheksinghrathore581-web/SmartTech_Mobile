@@ -17,8 +17,14 @@ const createPayment = asyncHandler(async (req, res) => {
   return sendCreated(res, 'Payment recorded successfully.', payment);
 });
 
+const cancelPayment = asyncHandler(async (req, res) => {
+  const payment = await paymentService.cancelPayment(req.tenantId, req.user._id, req.params.id);
+  return sendSuccess(res, { message: 'Payment cancelled successfully.', data: payment });
+});
+
 module.exports = {
   listPayments,
   getPayment,
-  createPayment
+  createPayment,
+  cancelPayment
 };

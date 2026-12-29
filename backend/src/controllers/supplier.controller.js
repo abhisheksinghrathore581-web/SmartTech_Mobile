@@ -1,6 +1,7 @@
 const Supplier = require('../models/supplier.model');
 const Purchase = require('../models/purchase.model');
 const PurchaseReturn = require('../models/purchaseReturn.model');
+const Payment = require('../models/payment.model');
 const PaymentAllocation = require('../models/paymentAllocation.model');
 const asyncHandler = require('../utils/asyncHandler.util');
 const { ApiError, sendSuccess, sendCreated } = require('../utils/apiResponse.util');
@@ -21,28 +22,43 @@ const listSuppliers = asyncHandler(async (req, res) => {
   ]);
 
   const supplierIds = items.map((s) => s._id);
-  const activePurchases = supplierIds.length > 0
-    ? await Purchase.find({
-        tenantId: req.tenantId,
-        supplierId: { $in: supplierIds },
-        status: { $in: ['received', 'partially_returned', 'returned'] }
-      }).lean()
-    : [];
-
-  const purchaseIds = activePurchases.map((p) => p._id);
-  const [purchaseReturns, purchaseAllocations] = purchaseIds.length > 0
+  const [activePurchases, completedPayouts] = supplierIds.length > 0
     ? await Promise.all([
-        PurchaseReturn.find({
+        Purchase.find({
           tenantId: req.tenantId,
-          purchaseId: { $in: purchaseIds },
-          status: { $ne: 'cancelled' }
+          supplierId: { $in: supplierIds },
+          status: { $in: ['received', 'partially_returned', 'returned'] }
         }).lean(),
-        PaymentAllocation.find({
-          invoiceType: 'Purchase',
-          invoiceId: { $in: purchaseIds }
+        Payment.find({
+          tenantId: req.tenantId,
+          partyType: 'Supplier',
+          partyId: { $in: supplierIds },
+          paymentType: 'payment',
+          status: 'completed'
         }).lean()
       ])
     : [[], []];
+
+  const purchaseIds = activePurchases.map((p) => p._id);
+  const payoutIds = completedPayouts.map((p) => p._id);
+  const [purchaseReturns, purchaseAllocations, payoutAllocations] = await Promise.all([
+    purchaseIds.length > 0
+      ? PurchaseReturn.find({
+          tenantId: req.tenantId,
+          purchaseId: { $in: purchaseIds },
+          status: { $ne: 'cancelled' }
+        }).lean()
+      : [],
+    purchaseIds.length > 0
+      ? PaymentAllocation.find({
+          invoiceType: 'Purchase',
+          invoiceId: { $in: purchaseIds }
+        }).lean()
+      : [],
+    payoutIds.length > 0
+      ? PaymentAllocation.find({ paymentId: { $in: payoutIds } }).lean()
+      : []
+  ]);
 
   const returnedByPoId = new Map();
   for (const pr of purchaseReturns) {
@@ -56,6 +72,24 @@ const listSuppliers = asyncHandler(async (req, res) => {
     allocatedByPoId.set(key, round2((allocatedByPoId.get(key) || 0) + alloc.allocatedAmount));
   }
 
+  const allocatedByPayoutId = new Map();
+  for (const alloc of payoutAllocations) {
+    const key = String(alloc.paymentId);
+    allocatedByPayoutId.set(key, round2((allocatedByPayoutId.get(key) || 0) + alloc.allocatedAmount));
+  }
+
+  const unallocatedPaidBySupplierId = new Map();
+  for (const pay of completedPayouts) {
+    const unallocated = Math.max(0, round2(pay.amount - (allocatedByPayoutId.get(String(pay._id)) || 0)));
+    if (unallocated > 0) {
+      const supKey = String(pay.partyId);
+      unallocatedPaidBySupplierId.set(
+        supKey,
+        round2((unallocatedPaidBySupplierId.get(supKey) || 0) + unallocated)
+      );
+    }
+  }
+
   const dueBySupplierId = new Map();
   for (const po of activePurchases) {
     const retAmt = returnedByPoId.get(String(po._id)) || 0;
@@ -65,10 +99,15 @@ const listSuppliers = asyncHandler(async (req, res) => {
     dueBySupplierId.set(supKey, round2((dueBySupplierId.get(supKey) || 0) + remaining));
   }
 
-  const enrichedItems = items.map((supplier) => ({
-    ...supplier,
-    balance: round2((Number(supplier.openingBalance) || 0) + (dueBySupplierId.get(String(supplier._id)) || 0))
-  }));
+  const enrichedItems = items.map((supplier) => {
+    const supKey = String(supplier._id);
+    const due = dueBySupplierId.get(supKey) || 0;
+    const unallocatedPaid = unallocatedPaidBySupplierId.get(supKey) || 0;
+    return {
+      ...supplier,
+      balance: round2((Number(supplier.openingBalance) || 0) + due - unallocatedPaid)
+    };
+  });
 
   return sendSuccess(res, {
     message: 'Suppliers retrieved.',

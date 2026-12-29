@@ -221,6 +221,48 @@ async function deletePaymentAllocation(tenantId, userId, allocationId) {
   });
 }
 
+async function cancelPayment(tenantId, userId, paymentId) {
+  return runInTransaction(async (session) => {
+    const payment = await findTenantRecord(Payment, paymentId, tenantId, {
+      label: 'Payment',
+      session
+    });
+
+    if (payment.status === 'cancelled') {
+      throw new ApiError(400, 'Payment is already cancelled.');
+    }
+
+    const allocations = await PaymentAllocation.find({ paymentId: payment._id }).session(session || null);
+    for (const allocation of allocations) {
+      if (allocation.invoiceType === 'Sales') {
+        const sale = await findTenantRecord(Sales, allocation.invoiceId, tenantId, {
+          label: 'Sales',
+          session
+        });
+        sale.paidAmount = Math.max(0, Number((sale.paidAmount - allocation.allocatedAmount).toFixed(2)));
+        sale.balanceAmount = Math.max(0, Number((sale.grandTotal - sale.paidAmount).toFixed(2)));
+        sale.paymentStatus = resolvePaymentStatus(sale.grandTotal, sale.paidAmount);
+        await sale.save({ session });
+      }
+      await allocation.deleteOne({ session });
+    }
+
+    payment.status = 'cancelled';
+    await payment.save({ session });
+
+    await recordAuditLog({
+      tenantId,
+      userId,
+      action: 'CANCEL',
+      module: 'payment',
+      description: `Cancelled ${payment.paymentType} ${payment.paymentNumber} (${payment.amount})`,
+      session
+    });
+
+    return payment.toObject();
+  });
+}
+
 async function listPayments(tenantId, query = {}) {
   const { page, limit, skip, sort } = parsePagination(query, { defaultSort: '-paymentDate' });
   const filter = { tenantId };
@@ -240,7 +282,40 @@ async function listPayments(tenantId, query = {}) {
     Payment.countDocuments(filter)
   ]);
 
-  return { items, meta: buildPaginationMeta(total, page, limit) };
+  const paymentIds = items.map((p) => p._id);
+  const allocations = paymentIds.length > 0
+    ? await PaymentAllocation.find({ paymentId: { $in: paymentIds } })
+        .populate('invoiceId', 'invoiceNumber purchaseNumber')
+        .lean()
+    : [];
+
+  const allocsByPaymentId = new Map();
+  for (const alloc of allocations) {
+    const key = String(alloc.paymentId);
+    if (!allocsByPaymentId.has(key)) allocsByPaymentId.set(key, []);
+    const docNum = alloc.invoiceId?.invoiceNumber || alloc.invoiceId?.purchaseNumber || '';
+    allocsByPaymentId.get(key).push({
+      _id: alloc._id,
+      invoiceType: alloc.invoiceType,
+      invoiceId: alloc.invoiceId?._id || alloc.invoiceId,
+      docNumber: docNum,
+      allocatedAmount: alloc.allocatedAmount
+    });
+  }
+
+  const enrichedItems = items.map((p) => {
+    const allocList = allocsByPaymentId.get(String(p._id)) || [];
+    const docNums = allocList.map((a) => a.docNumber).filter(Boolean);
+    return {
+      ...p,
+      partyName: p.partyId?.name || '',
+      partyPhone: p.partyId?.phone || '',
+      allocatedDocs: allocList,
+      refNumber: docNums.length > 0 ? docNums.join(', ') : 'On Account'
+    };
+  });
+
+  return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
 
 async function getPaymentById(tenantId, paymentId) {
@@ -287,6 +362,7 @@ async function listPaymentAllocations(tenantId, query = {}) {
 
 module.exports = {
   createPayment,
+  cancelPayment,
   allocatePayment,
   deletePaymentAllocation,
   listPayments,

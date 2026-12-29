@@ -16,5 +16,6 @@ router.use(authenticate, enforceTenantContext);
 router.get('/', authorize('payment', 'read'), paymentController.listPayments);
 router.get('/:id', authorize('payment', 'read'), paymentIdParamValidator, validateRequest, paymentController.getPayment);
 router.post('/', authorize('payment', 'create'), createPaymentValidator, validateRequest, paymentController.createPayment);
+router.patch('/:id/cancel', authorize('payment', 'update'), paymentIdParamValidator, validateRequest, paymentController.cancelPayment);
 
 module.exports = router;

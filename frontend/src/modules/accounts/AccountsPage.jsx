@@ -1,18 +1,12 @@
-import { useState, useMemo } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, Trash2, Ban, RefreshCw } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import {
-  getCustomerBalance,
-  getInvoicePaymentStatus,
-  getInvoiceTotals,
-  getPurchasePaymentStatus,
-  getPurchaseTotals,
-  getSupplierBalance,
-} from '../../services/erpCalculations';
-import { formatDate, formatINR, todayISO } from '../../utils/format';
+import { api } from '../../services/api';
+import { formatDate, formatINR, round2, todayISO } from '../../utils/format';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { DataTable } from '../../components/ui/DataTable';
 import { StatCard } from '../../components/ui/StatCard';
+import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
 
 const EXPENSE_CATEGORIES = [
@@ -26,49 +20,260 @@ const EXPENSE_CATEGORIES = [
   'Miscellaneous',
 ];
 
+const PAYMENT_MODES = [
+  { value: 'upi', label: 'UPI' },
+  { value: 'cash', label: 'Cash' },
+  { value: 'card', label: 'Card' },
+  { value: 'bank_transfer', label: 'Bank Transfer' },
+  { value: 'cheque', label: 'Cheque' },
+];
+
+const PAYMENT_MODE_LABELS = {
+  upi: 'UPI',
+  cash: 'Cash',
+  card: 'Card',
+  bank_transfer: 'Bank Transfer',
+  cheque: 'Cheque',
+  other: 'Other',
+};
+
+function extractApiError(err, fallback = 'Operation failed.') {
+  if (Array.isArray(err?.errors) && err.errors.length > 0) {
+    return err.errors.map((e) => e.message).join(' ');
+  }
+  return err?.message || fallback;
+}
+
+function nextDocNumber(prefix, list, field) {
+  const regex = /(\d+)$/;
+  let max = 0;
+  for (const item of list) {
+    const val = String(item[field] || '');
+    const m = val.match(regex);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `${prefix}${String(max + 1).padStart(3, '0')}`;
+}
+
+async function fetchAllPages(resourceApi, baseParams = {}) {
+  const firstRes = await resourceApi.list({ limit: 100, page: 1, ...baseParams });
+  const rows = Array.isArray(firstRes?.data) ? [...firstRes.data] : [];
+  const totalPages = firstRes?.meta?.totalPages || 1;
+  if (totalPages > 1) {
+    const restResponses = await Promise.all(
+      Array.from({ length: totalPages - 1 }, (_, idx) =>
+        resourceApi.list({ limit: 100, page: idx + 2, ...baseParams })
+      )
+    );
+    for (const res of restResponses) {
+      if (Array.isArray(res?.data)) {
+        rows.push(...res.data);
+      }
+    }
+  }
+  return rows;
+}
+
 export function AccountsPage() {
-  const { state, can, recordPayment, deletePayment, saveRecord, deleteRecord, requestConfirm, notify } = useERP();
+  const { can, requestConfirm, notify } = useERP();
   const [tab, setTab] = useState('balances');
-  const [payModal, setPayModal] = useState(null); // { type: 'customer_receipt' | 'supplier_payment' }
+
+  const [customers, setCustomers] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
+  const [payments, setPayments] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [sales, setSales] = useState([]);
+  const [salesReturns, setSalesReturns] = useState([]);
+  const [purchases, setPurchases] = useState([]);
+  const [purchaseReturns, setPurchaseReturns] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
+  const [payModal, setPayModal] = useState(null);
   const [payForm, setPayForm] = useState({});
+  const [payError, setPayError] = useState('');
+  const [paySaving, setPaySaving] = useState(false);
+
   const [expModal, setExpModal] = useState(false);
   const [expForm, setExpForm] = useState({});
+  const [expError, setExpError] = useState('');
+  const [expSaving, setExpSaving] = useState(false);
+
   const [ledgerType, setLedgerType] = useState('customer');
-  const [ledgerPartyId, setLedgerPartyId] = useState(state.customers[1]?.id || state.customers[0]?.id || '');
+  const [ledgerPartyId, setLedgerPartyId] = useState('');
+
+  const loadAccountsData = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [
+        custRows,
+        supRows,
+        payRows,
+        expRows,
+        saleRows,
+        srRows,
+        poRows,
+        prRows,
+      ] = await Promise.all([
+        fetchAllPages(api.customers),
+        fetchAllPages(api.suppliers),
+        fetchAllPages(api.payments),
+        fetchAllPages(api.expenses),
+        fetchAllPages(api.sales),
+        fetchAllPages(api.salesReturns),
+        fetchAllPages(api.purchases),
+        fetchAllPages(api.purchaseReturns),
+      ]);
+
+      const normCusts = custRows.map((c) => ({
+        ...c,
+        id: String(c._id),
+        balance: Number(c.balance ?? c.openingBalance ?? 0),
+        openingBalance: Number(c.openingBalance ?? 0),
+      }));
+      const normSups = supRows.map((s) => ({
+        ...s,
+        id: String(s._id),
+        balance: Number(s.balance ?? s.openingBalance ?? 0),
+        openingBalance: Number(s.openingBalance ?? 0),
+      }));
+
+      setCustomers(normCusts);
+      setSuppliers(normSups);
+      setPayments(
+        payRows.map((p) => ({
+          ...p,
+          id: String(p._id),
+          partyId: String(p.partyId?._id || p.partyId || ''),
+          partyName: p.partyName || p.partyId?.name || '-',
+          date: p.paymentDate ? String(p.paymentDate).slice(0, 10) : '',
+          modeLabel: PAYMENT_MODE_LABELS[p.paymentMode] || p.paymentMode,
+          refNumber: p.refNumber || 'On Account',
+          amount: Number(p.amount || 0),
+        }))
+      );
+      setExpenses(
+        expRows.map((e) => ({
+          ...e,
+          id: String(e._id),
+          date: e.expenseDate ? String(e.expenseDate).slice(0, 10) : '',
+          modeLabel: PAYMENT_MODE_LABELS[e.paymentMode] || e.paymentMode,
+          amount: Number(e.amount || 0),
+        }))
+      );
+      setSales(
+        saleRows.map((s) => ({
+          ...s,
+          id: String(s._id),
+          customerId: String(s.customerId?._id || s.customerId || ''),
+          date: s.invoiceDate ? String(s.invoiceDate).slice(0, 10) : '',
+          grandTotal: Number(s.grandTotal || 0),
+          balanceAmount: Number(s.balanceAmount ?? 0),
+          netBalanceAmount: Number(s.netBalanceAmount ?? s.balanceAmount ?? 0),
+        }))
+      );
+      setSalesReturns(
+        srRows.map((sr) => ({
+          ...sr,
+          id: String(sr._id),
+          salesId: String(sr.salesId?._id || sr.salesId || ''),
+          date: sr.returnDate ? String(sr.returnDate).slice(0, 10) : '',
+          grandTotal: Number(sr.grandTotal || 0),
+        }))
+      );
+      setPurchases(
+        poRows.map((po) => ({
+          ...po,
+          id: String(po._id),
+          supplierId: String(po.supplierId?._id || po.supplierId || ''),
+          date: po.purchaseDate ? String(po.purchaseDate).slice(0, 10) : '',
+          grandTotal: Number(po.grandTotal || 0),
+          returnedAmount: Number(po.returnedAmount || 0),
+          paidAmount: Number(po.paidAmount || 0),
+          balanceAmount: Number(po.balanceAmount || 0),
+        }))
+      );
+      setPurchaseReturns(
+        prRows.map((pr) => ({
+          ...pr,
+          id: String(pr._id),
+          purchaseId: String(pr.purchaseId?._id || pr.purchaseId || ''),
+          date: pr.returnDate ? String(pr.returnDate).slice(0, 10) : '',
+          grandTotal: Number(pr.grandTotal || 0),
+        }))
+      );
+
+      setLedgerPartyId((prev) => {
+        if (prev) return prev;
+        return normCusts[0]?.id || '';
+      });
+    } catch (err) {
+      setLoadError(extractApiError(err, 'Failed to load accounts & payments from database.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAccountsData();
+  }, [loadAccountsData]);
 
   const customerBalances = useMemo(
-    () =>
-      state.customers
-        .map((c) => ({ ...c, balance: getCustomerBalance(c.id, state) }))
-        .sort((a, b) => b.balance - a.balance),
-    [state]
+    () => [...customers].sort((a, b) => b.balance - a.balance),
+    [customers]
   );
 
   const supplierBalances = useMemo(
-    () =>
-      state.suppliers
-        .map((s) => ({ ...s, balance: getSupplierBalance(s.id, state) }))
-        .sort((a, b) => b.balance - a.balance),
-    [state]
+    () => [...suppliers].sort((a, b) => b.balance - a.balance),
+    [suppliers]
   );
 
-  const totalReceivable = customerBalances.reduce((a, c) => a + Math.max(0, c.balance), 0);
-  const totalPayable = supplierBalances.reduce((a, s) => a + Math.max(0, s.balance), 0);
-  const totalReceived = state.payments
-    .filter((p) => p.type === 'customer_receipt')
-    .reduce((a, p) => a + (Number(p.amount) || 0), 0);
-  const totalExpenses = state.expenses.reduce((a, e) => a + (Number(e.amount) || 0), 0);
+  const customerReceipts = useMemo(
+    () => payments.filter((p) => p.paymentType === 'receipt'),
+    [payments]
+  );
+  const supplierPayouts = useMemo(
+    () => payments.filter((p) => p.paymentType === 'payment'),
+    [payments]
+  );
+
+  const totalReceivable = useMemo(
+    () => round2(customerBalances.reduce((a, c) => a + Math.max(0, c.balance), 0)),
+    [customerBalances]
+  );
+  const totalPayable = useMemo(
+    () => round2(supplierBalances.reduce((a, s) => a + Math.max(0, s.balance), 0)),
+    [supplierBalances]
+  );
+  const totalReceived = useMemo(
+    () =>
+      round2(
+        customerReceipts
+          .filter((p) => p.status === 'completed')
+          .reduce((a, p) => a + p.amount, 0)
+      ),
+    [customerReceipts]
+  );
+  const totalExpenses = useMemo(
+    () => round2(expenses.reduce((a, e) => a + e.amount, 0)),
+    [expenses]
+  );
 
   const openPaymentModal = (type, partyId = '') => {
-    const list = type === 'customer_receipt' ? state.customers : state.suppliers;
+    setPayError('');
+    const list = type === 'customer_receipt' ? customers : suppliers;
     const defaultParty = partyId || list[0]?.id || '';
+    const prefix = type === 'customer_receipt' ? 'REC/26-27/' : 'PAY/26-27/';
+    const existingList = type === 'customer_receipt' ? customerReceipts : supplierPayouts;
     setPayForm({
       type,
+      paymentNumber: nextDocNumber(prefix, existingList, 'paymentNumber'),
       partyId: defaultParty,
       refId: '',
       date: todayISO(),
       amount: '',
-      mode: type === 'customer_receipt' ? 'UPI' : 'Bank Transfer',
+      mode: type === 'customer_receipt' ? 'upi' : 'bank_transfer',
       reference: '',
       notes: '',
     });
@@ -76,111 +281,291 @@ export function AccountsPage() {
   };
 
   const openRefs = useMemo(() => {
-    if (!payModal) return [];
+    if (!payModal || !payForm.partyId) return [];
     if (payForm.type === 'customer_receipt') {
-      return state.sales
-        .filter((s) => s.status === 'confirmed' && s.customerId === payForm.partyId)
+      return sales
+        .filter(
+          (s) =>
+            ['completed', 'partially_returned'].includes(s.status) &&
+            s.customerId === payForm.partyId &&
+            s.netBalanceAmount > 0 &&
+            s.balanceAmount > 0
+        )
         .map((s) => ({
           id: s.id,
           label: s.invoiceNumber,
-          balance: getInvoicePaymentStatus(s, state.payments, state.salesReturns, state.settings).balance,
-        }))
-        .filter((r) => r.balance > 0);
+          balance: s.netBalanceAmount,
+          allocatableMax: s.balanceAmount,
+        }));
     }
-    return state.purchases
-      .filter((p) => p.status === 'confirmed' && p.supplierId === payForm.partyId)
+    return purchases
+      .filter(
+        (p) =>
+          ['received', 'partially_returned'].includes(p.status) &&
+          p.supplierId === payForm.partyId &&
+          p.balanceAmount > 0
+      )
       .map((p) => ({
         id: p.id,
         label: p.purchaseNumber,
-        balance: getPurchasePaymentStatus(p, state.payments, state.purchaseReturns, state.settings).balance,
-      }))
-      .filter((r) => r.balance > 0);
-  }, [payModal, payForm.type, payForm.partyId, state]);
+        balance: p.balanceAmount,
+        allocatableMax: Math.max(0, round2(p.grandTotal - p.paidAmount)),
+      }));
+  }, [payModal, payForm.type, payForm.partyId, sales, purchases]);
 
-  const handlePaySubmit = (e) => {
+  const handlePaySubmit = async (e) => {
     e.preventDefault();
-    const amount = Number(payForm.amount) || 0;
-    if (amount <= 0) {
-      notify('Enter a payment amount greater than zero.', 'error');
+    setPayError('');
+    const amount = round2(Number(payForm.amount) || 0);
+    if (!payForm.partyId) {
+      setPayError('Select a customer or supplier.');
       return;
     }
-    const partyList = payForm.type === 'customer_receipt' ? state.customers : state.suppliers;
-    const party = partyList.find((p) => p.id === payForm.partyId);
-    recordPayment({
-      ...payForm,
-      partyName: party?.name || 'Unknown',
-      amount,
-    });
-    setPayModal(null);
+    if (!String(payForm.paymentNumber || '').trim()) {
+      setPayError('Payment reference number is required.');
+      return;
+    }
+    if (amount <= 0) {
+      setPayError('Enter a payment amount greater than zero.');
+      return;
+    }
+
+    const isCustomer = payForm.type === 'customer_receipt';
+    const allocations = [];
+    if (payForm.refId) {
+      const refDoc = openRefs.find((r) => r.id === payForm.refId);
+      const allocAmt = refDoc ? round2(Math.min(amount, refDoc.allocatableMax)) : amount;
+      if (allocAmt > 0) {
+        allocations.push({
+          invoiceType: isCustomer ? 'Sales' : 'Purchase',
+          invoiceId: payForm.refId,
+          allocatedAmount: allocAmt,
+        });
+      }
+    }
+
+    setPaySaving(true);
+    try {
+      await api.payments.create({
+        paymentType: isCustomer ? 'receipt' : 'payment',
+        partyType: isCustomer ? 'Customer' : 'Supplier',
+        partyId: payForm.partyId,
+        paymentNumber: String(payForm.paymentNumber).trim().toUpperCase(),
+        paymentDate: payForm.date || todayISO(),
+        amount,
+        paymentMode: payForm.mode || 'upi',
+        reference: String(payForm.reference || '').trim(),
+        notes: String(payForm.notes || '').trim(),
+        status: 'completed',
+        allocations,
+      });
+      notify(isCustomer ? 'Customer receipt recorded.' : 'Supplier payment recorded.', 'success');
+      setPayModal(null);
+      await loadAccountsData();
+    } catch (err) {
+      setPayError(extractApiError(err, 'Failed to record payment.'));
+    } finally {
+      setPaySaving(false);
+    }
   };
 
-  const handleExpSubmit = (e) => {
+  const handleCancelPayment = (row) => {
+    requestConfirm({
+      title: `Cancel ${row.paymentNumber}?`,
+      message: `Void ${formatINR(row.amount)} entry for ${row.partyName}? Linked invoice allocations will be reversed and balances updated immediately.`,
+      confirmLabel: 'Cancel Payment',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await api.payments.cancel(row.id);
+          notify(`Payment ${row.paymentNumber} cancelled.`, 'success');
+          await loadAccountsData();
+        } catch (err) {
+          notify(extractApiError(err, 'Failed to cancel payment.'), 'error');
+        }
+      },
+    });
+  };
+
+  const handleExpSubmit = async (e) => {
     e.preventDefault();
-    if (!expForm.description?.trim() || Number(expForm.amount) <= 0) {
-      notify('Enter valid expense description and amount.', 'error');
+    setExpError('');
+    const amount = round2(Number(expForm.amount) || 0);
+    if (!String(expForm.description || '').trim() || amount <= 0) {
+      setExpError('Enter valid expense description and amount.');
       return;
     }
-    saveRecord('expenses', { ...expForm, amount: Number(expForm.amount) }, 'Expense');
-    setExpModal(false);
+
+    setExpSaving(true);
+    try {
+      await api.expenses.create({
+        category: expForm.category || 'Shop Rent',
+        description: String(expForm.description).trim(),
+        amount,
+        paymentMode: expForm.mode || 'bank_transfer',
+        paidTo: String(expForm.paidTo || '').trim(),
+        reference: String(expForm.reference || '').trim(),
+        expenseDate: expForm.date || todayISO(),
+      });
+      notify('Operating expense recorded.', 'success');
+      setExpModal(false);
+      await loadAccountsData();
+    } catch (err) {
+      setExpError(extractApiError(err, 'Failed to save expense.'));
+    } finally {
+      setExpSaving(false);
+    }
+  };
+
+  const handleDeleteExpense = (row) => {
+    requestConfirm({
+      title: 'Delete expense?',
+      message: `Delete "${row.description}" (${formatINR(row.amount)})?`,
+      confirmLabel: 'Delete',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await api.expenses.remove(row.id);
+          notify('Expense deleted.', 'success');
+          await loadAccountsData();
+        } catch (err) {
+          notify(extractApiError(err, 'Failed to delete expense.'), 'error');
+        }
+      },
+    });
   };
 
   // Party Ledger statement
   const ledgerRows = useMemo(() => {
     const rows = [];
+    if (!ledgerPartyId) return rows;
+
     if (ledgerType === 'customer') {
-      state.sales
-        .filter((s) => s.customerId === ledgerPartyId && s.status === 'confirmed')
-        .forEach((s) =>
+      const cust = customers.find((c) => c.id === ledgerPartyId);
+      if (cust && cust.openingBalance !== 0) {
+        rows.push({
+          id: 'opening',
+          date: '',
+          particular: 'Opening Balance',
+          debit: cust.openingBalance > 0 ? cust.openingBalance : 0,
+          credit: cust.openingBalance < 0 ? Math.abs(cust.openingBalance) : 0,
+        });
+      }
+
+      const custSales = sales.filter(
+        (s) =>
+          s.customerId === ledgerPartyId &&
+          ['completed', 'partially_returned', 'returned'].includes(s.status)
+      );
+      const custSaleMap = new Map(custSales.map((s) => [s.id, s]));
+
+      custSales.forEach((s) =>
+        rows.push({
+          id: `s_${s.id}`,
+          date: s.date,
+          particular: `Sales Invoice ${s.invoiceNumber}`,
+          debit: s.grandTotal,
+          credit: 0,
+        })
+      );
+
+      salesReturns
+        .filter((sr) => sr.status !== 'cancelled' && custSaleMap.has(sr.salesId))
+        .forEach((sr) =>
           rows.push({
-            id: `s_${s.id}`,
-            date: s.date,
-            particular: `Sales Invoice ${s.invoiceNumber}`,
-            debit: getInvoiceTotals(s, state.settings).grandTotal,
-            credit: 0,
+            id: `sr_${sr.id}`,
+            date: sr.date,
+            particular: `Credit Note ${sr.returnNumber} (Return)`,
+            debit: 0,
+            credit: sr.grandTotal,
           })
         );
-      state.payments
-        .filter((p) => p.type === 'customer_receipt' && p.partyId === ledgerPartyId)
+
+      customerReceipts
+        .filter((p) => p.status === 'completed' && p.partyId === ledgerPartyId)
         .forEach((p) =>
           rows.push({
             id: `p_${p.id}`,
             date: p.date,
-            particular: `Receipt (${p.mode}${p.refNumber ? ` · ${p.refNumber}` : ''})`,
+            particular: `Receipt ${p.paymentNumber} (${p.modeLabel}${p.refNumber !== 'On Account' ? ` · ${p.refNumber}` : ''})`,
             debit: 0,
-            credit: Number(p.amount) || 0,
+            credit: p.amount,
           })
         );
     } else {
-      state.purchases
-        .filter((p) => p.supplierId === ledgerPartyId && p.status === 'confirmed')
-        .forEach((p) =>
+      const sup = suppliers.find((s) => s.id === ledgerPartyId);
+      if (sup && sup.openingBalance !== 0) {
+        rows.push({
+          id: 'opening',
+          date: '',
+          particular: 'Opening Balance',
+          debit: sup.openingBalance < 0 ? Math.abs(sup.openingBalance) : 0,
+          credit: sup.openingBalance > 0 ? sup.openingBalance : 0,
+        });
+      }
+
+      const supPurchases = purchases.filter(
+        (p) =>
+          p.supplierId === ledgerPartyId &&
+          ['received', 'partially_returned', 'returned'].includes(p.status)
+      );
+      const supPurchaseMap = new Map(supPurchases.map((p) => [p.id, p]));
+
+      supPurchases.forEach((p) =>
+        rows.push({
+          id: `po_${p.id}`,
+          date: p.date,
+          particular: `Purchase Bill ${p.purchaseNumber}`,
+          debit: 0,
+          credit: p.grandTotal,
+        })
+      );
+
+      purchaseReturns
+        .filter((pr) => pr.status !== 'cancelled' && supPurchaseMap.has(pr.purchaseId))
+        .forEach((pr) =>
           rows.push({
-            id: `po_${p.id}`,
-            date: p.date,
-            particular: `Purchase Bill ${p.purchaseNumber}`,
-            debit: 0,
-            credit: getPurchaseTotals(p, state.settings).grandTotal,
+            id: `pr_${pr.id}`,
+            date: pr.date,
+            particular: `Debit Note ${pr.returnNumber} (Return)`,
+            debit: pr.grandTotal,
+            credit: 0,
           })
         );
-      state.payments
-        .filter((p) => p.type === 'supplier_payment' && p.partyId === ledgerPartyId)
+
+      supplierPayouts
+        .filter((p) => p.status === 'completed' && p.partyId === ledgerPartyId)
         .forEach((p) =>
           rows.push({
             id: `sp_${p.id}`,
             date: p.date,
-            particular: `Payment (${p.mode}${p.refNumber ? ` · ${p.refNumber}` : ''})`,
-            debit: Number(p.amount) || 0,
+            particular: `Payment ${p.paymentNumber} (${p.modeLabel}${p.refNumber !== 'On Account' ? ` · ${p.refNumber}` : ''})`,
+            debit: p.amount,
             credit: 0,
           })
         );
     }
+
     rows.sort((a, b) => a.date.localeCompare(b.date));
     let running = 0;
     return rows.map((r) => {
-      running += ledgerType === 'customer' ? r.debit - r.credit : r.credit - r.debit;
+      running = round2(running + (ledgerType === 'customer' ? r.debit - r.credit : r.credit - r.debit));
       return { ...r, balance: running };
     });
-  }, [ledgerType, ledgerPartyId, state]);
+  }, [
+    ledgerType,
+    ledgerPartyId,
+    customers,
+    suppliers,
+    sales,
+    salesReturns,
+    customerReceipts,
+    purchases,
+    purchaseReturns,
+    supplierPayouts,
+  ]);
+
+  const canCancelPayment = can('accounts', 'edit') || can('accounts', 'delete');
 
   return (
     <div>
@@ -189,51 +574,84 @@ export function AccountsPage() {
         subtitle="Track customer receipts, supplier payouts, outstanding balances, store expenses, and party ledgers"
         tabs={[
           { key: 'balances', label: 'Outstanding Balances' },
-          { key: 'receipts', label: 'Customer Receipts', count: state.payments.filter((p) => p.type === 'customer_receipt').length },
-          { key: 'payouts', label: 'Supplier Payments', count: state.payments.filter((p) => p.type === 'supplier_payment').length },
-          { key: 'expenses', label: 'Expenses', count: state.expenses.length },
+          { key: 'receipts', label: 'Customer Receipts', count: customerReceipts.length },
+          { key: 'payouts', label: 'Supplier Payments', count: supplierPayouts.length },
+          { key: 'expenses', label: 'Expenses', count: expenses.length },
           { key: 'ledger', label: 'Party Ledger' },
         ]}
         activeTab={tab}
         onTabChange={setTab}
         actions={
-          can('accounts', 'create') && (
-            <>
-              <button
-                type="button"
-                onClick={() => openPaymentModal('supplier_payment')}
-                className="px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-              >
-                Pay Supplier
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setExpForm({ date: todayISO(), category: 'Shop Rent', description: '', amount: '', mode: 'Bank Transfer', paidTo: '', reference: '' });
-                  setExpModal(true);
-                }}
-                className="px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-              >
-                Log Expense
-              </button>
-              <button
-                type="button"
-                onClick={() => openPaymentModal('customer_receipt')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Receive Payment
-              </button>
-            </>
-          )
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={loadAccountsData}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+            {can('accounts', 'create') && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openPaymentModal('supplier_payment')}
+                  className="px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Pay Supplier
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpError('');
+                    setExpForm({
+                      date: todayISO(),
+                      category: 'Shop Rent',
+                      description: '',
+                      amount: '',
+                      mode: 'bank_transfer',
+                      paidTo: '',
+                      reference: '',
+                    });
+                    setExpModal(true);
+                  }}
+                  className="px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Log Expense
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPaymentModal('customer_receipt')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Receive Payment
+                </button>
+              </>
+            )}
+          </div>
         }
       />
+
+      {loadError && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadAccountsData}
+            className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-[12px] font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
         <StatCard label="Total Receivables" value={formatINR(totalReceivable)} subtext="Pending from customers" />
         <StatCard label="Total Payables" value={formatINR(totalPayable)} subtext="Owed to suppliers" />
         <StatCard label="Collections Recorded" value={formatINR(totalReceived)} subtext="Customer receipts" />
-        <StatCard label="Operating Expenses" value={formatINR(totalExpenses)} subtext={`${state.expenses.length} entries`} />
+        <StatCard label="Operating Expenses" value={formatINR(totalExpenses)} subtext={`${expenses.length} entries`} />
       </div>
 
       {tab === 'balances' && (
@@ -244,7 +662,9 @@ export function AccountsPage() {
               <span className="text-[12.5px] font-semibold text-red-700 tabular-nums">{formatINR(totalReceivable)}</span>
             </div>
             <div className="divide-y divide-slate-100">
-              {customerBalances.filter((c) => c.balance > 0).length === 0 ? (
+              {loading ? (
+                <div className="p-6 text-center text-[13px] text-slate-500">Loading customer receivables...</div>
+              ) : customerBalances.filter((c) => c.balance > 0).length === 0 ? (
                 <div className="p-6 text-center text-[13px] text-slate-500">All customer accounts are settled.</div>
               ) : (
                 customerBalances
@@ -279,7 +699,9 @@ export function AccountsPage() {
               <span className="text-[12.5px] font-semibold text-amber-700 tabular-nums">{formatINR(totalPayable)}</span>
             </div>
             <div className="divide-y divide-slate-100">
-              {supplierBalances.filter((s) => s.balance > 0).length === 0 ? (
+              {loading ? (
+                <div className="p-6 text-center text-[13px] text-slate-500">Loading supplier payables...</div>
+              ) : supplierBalances.filter((s) => s.balance > 0).length === 0 ? (
                 <div className="p-6 text-center text-[13px] text-slate-500">All supplier accounts are settled.</div>
               ) : (
                 supplierBalances
@@ -288,7 +710,10 @@ export function AccountsPage() {
                     <div key={s.id} className="px-4 py-3 flex items-center justify-between gap-3">
                       <div>
                         <div className="text-[13px] font-medium text-slate-900">{s.name}</div>
-                        <div className="text-[11.5px] text-slate-500">{s.city} · Terms: {s.paymentTerms}</div>
+                        <div className="text-[11.5px] text-slate-500">
+                          {s.state || 'Store Supplier'}
+                          {s.paymentTerms ? ` · Terms: ${s.paymentTerms}` : ''}
+                        </div>
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="text-[13.5px] font-semibold text-amber-700 tabular-nums">{formatINR(s.balance)}</span>
@@ -312,22 +737,49 @@ export function AccountsPage() {
 
       {(tab === 'receipts' || tab === 'payouts') && (
         <DataTable
-          data={state.payments.filter((p) => p.type === (tab === 'receipts' ? 'customer_receipt' : 'supplier_payment'))}
-          searchPlaceholder="Search party, ref number, mode..."
-          searchKeys={['partyName', 'refNumber', 'mode', 'reference', 'notes']}
+          data={tab === 'receipts' ? customerReceipts : supplierPayouts}
+          searchPlaceholder="Search payment no, party, linked doc, txn ref..."
+          searchKeys={['paymentNumber', 'partyName', 'refNumber', 'modeLabel', 'reference', 'notes']}
+          emptyTitle={loading ? 'Loading payments...' : 'No payments recorded yet'}
+          emptyDescription={
+            loading
+              ? 'Fetching payment records from MongoDB.'
+              : tab === 'receipts'
+                ? 'Click "+ Receive Payment" to record a customer receipt.'
+                : 'Click "Pay Supplier" to record a supplier payout.'
+          }
           filters={[
             {
-              key: 'mode',
+              key: 'paymentMode',
               label: 'Mode',
-              options: ['UPI', 'Cash', 'Card', 'Bank Transfer'].map((m) => ({ value: m, label: m })),
+              options: PAYMENT_MODES,
+            },
+            {
+              key: 'status',
+              label: 'Status',
+              options: [
+                { value: 'completed', label: 'Completed' },
+                { value: 'pending', label: 'Pending' },
+                { value: 'cancelled', label: 'Cancelled' },
+              ],
             },
           ]}
           columns={[
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.date) },
+            {
+              key: 'paymentNumber',
+              label: 'Receipt / Voucher',
+              render: (r) => (
+                <div>
+                  <div className="font-mono text-[12px] font-medium text-slate-900">{r.paymentNumber}</div>
+                  <div className="text-[11px] text-slate-500">{formatDate(r.paymentDate)}</div>
+                </div>
+              ),
+            },
             { key: 'partyName', label: tab === 'receipts' ? 'Customer' : 'Supplier', render: (r) => <span className="font-medium text-slate-900">{r.partyName}</span> },
             { key: 'refNumber', label: 'Against Doc', cellClassName: 'font-mono text-[12px] text-[#1D4ED8]' },
-            { key: 'mode', label: 'Mode' },
-            { key: 'reference', label: 'Txn Ref', cellClassName: 'font-mono text-[12px] text-slate-600' },
+            { key: 'modeLabel', label: 'Mode' },
+            { key: 'reference', label: 'Txn Ref', cellClassName: 'font-mono text-[12px] text-slate-600', render: (r) => r.reference || '-' },
+            { key: 'status', label: 'Status', render: (r) => <StatusText status={r.status} /> },
             { key: 'amount', label: 'Amount', align: 'right', render: (r) => <span className="font-semibold text-slate-900">{formatINR(r.amount)}</span> },
             {
               key: 'actions',
@@ -335,21 +787,14 @@ export function AccountsPage() {
               sortable: false,
               align: 'right',
               render: (r) =>
-                can('accounts', 'delete') && (
+                canCancelPayment && r.status !== 'cancelled' && (
                   <button
                     type="button"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Delete payment entry?',
-                        message: `Remove ${formatINR(r.amount)} entry for ${r.partyName}? Their outstanding balance will update immediately.`,
-                        confirmLabel: 'Delete',
-                        variant: 'danger',
-                        onConfirm: () => deletePayment(r.id),
-                      })
-                    }
+                    onClick={() => handleCancelPayment(r)}
                     className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                    title="Cancel & reverse payment"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Ban className="w-3.5 h-3.5" />
                   </button>
                 ),
             },
@@ -359,9 +804,15 @@ export function AccountsPage() {
 
       {tab === 'expenses' && (
         <DataTable
-          data={state.expenses}
+          data={expenses}
           searchPlaceholder="Search expense description, category, payee..."
           searchKeys={['category', 'description', 'paidTo', 'reference']}
+          emptyTitle={loading ? 'Loading expenses...' : 'No operating expenses recorded'}
+          emptyDescription={
+            loading
+              ? 'Fetching store expenses from MongoDB.'
+              : 'Click "Log Expense" to record rent, salaries, electricity, or other shop expenses.'
+          }
           filters={[
             {
               key: 'category',
@@ -370,11 +821,11 @@ export function AccountsPage() {
             },
           ]}
           columns={[
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.date) },
+            { key: 'date', label: 'Date', render: (r) => formatDate(r.expenseDate) },
             { key: 'category', label: 'Category', render: (r) => <span className="font-medium text-slate-900">{r.category}</span> },
             { key: 'description', label: 'Description' },
-            { key: 'paidTo', label: 'Paid To' },
-            { key: 'mode', label: 'Mode' },
+            { key: 'paidTo', label: 'Paid To', render: (r) => r.paidTo || '-' },
+            { key: 'modeLabel', label: 'Mode' },
             { key: 'amount', label: 'Amount', align: 'right', render: (r) => <span className="font-semibold text-slate-900">{formatINR(r.amount)}</span> },
             {
               key: 'actions',
@@ -385,16 +836,9 @@ export function AccountsPage() {
                 can('accounts', 'delete') && (
                   <button
                     type="button"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Delete expense?',
-                        message: `Delete "${r.description}" (${formatINR(r.amount)})?`,
-                        confirmLabel: 'Delete',
-                        variant: 'danger',
-                        onConfirm: () => deleteRecord('expenses', r.id, 'Expense'),
-                      })
-                    }
+                    onClick={() => handleDeleteExpense(r)}
                     className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                    title="Delete expense"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -412,7 +856,7 @@ export function AccountsPage() {
               onChange={(e) => {
                 const t = e.target.value;
                 setLedgerType(t);
-                setLedgerPartyId(t === 'customer' ? state.customers[0]?.id || '' : state.suppliers[0]?.id || '');
+                setLedgerPartyId(t === 'customer' ? customers[0]?.id || '' : suppliers[0]?.id || '');
               }}
               className="h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
@@ -424,7 +868,8 @@ export function AccountsPage() {
               onChange={(e) => setLedgerPartyId(e.target.value)}
               className="h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white min-w-[220px]"
             >
-              {(ledgerType === 'customer' ? state.customers : state.suppliers).map((p) => (
+              <option value="">-- Select {ledgerType === 'customer' ? 'Customer' : 'Supplier'} --</option>
+              {(ledgerType === 'customer' ? customers : suppliers).map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
@@ -450,7 +895,7 @@ export function AccountsPage() {
                 ) : (
                   ledgerRows.map((r) => (
                     <tr key={r.id}>
-                      <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">{formatDate(r.date)}</td>
+                      <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap">{r.date ? formatDate(r.date) : '—'}</td>
                       <td className="px-4 py-2.5 text-slate-900">{r.particular}</td>
                       <td className="px-4 py-2.5 text-right">{r.debit > 0 ? formatINR(r.debit) : '—'}</td>
                       <td className="px-4 py-2.5 text-right">{r.credit > 0 ? formatINR(r.credit) : '—'}</td>
@@ -467,31 +912,59 @@ export function AccountsPage() {
       {/* Payment Modal */}
       <Modal
         open={Boolean(payModal)}
-        onClose={() => setPayModal(null)}
+        onClose={() => {
+          if (!paySaving) setPayModal(null);
+        }}
         title={payForm.type === 'customer_receipt' ? 'Record Customer Receipt' : 'Record Supplier Payment'}
         size="sm"
         footer={
           <>
-            <button type="button" onClick={() => setPayModal(null)} className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setPayModal(null)}
+              disabled={paySaving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
               Cancel
             </button>
-            <button type="submit" form="pay-form" className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer">
-              Save Payment
+            <button
+              type="submit"
+              form="pay-form"
+              disabled={paySaving}
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              {paySaving ? 'Saving...' : 'Save Payment'}
             </button>
           </>
         }
       >
         <form id="pay-form" onSubmit={handlePaySubmit} className="space-y-3.5">
+          {payError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {payError}
+            </div>
+          )}
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">Voucher / Payment No. *</label>
+            <input
+              type="text"
+              required
+              value={payForm.paymentNumber || ''}
+              onChange={(e) => setPayForm({ ...payForm, paymentNumber: e.target.value.toUpperCase() })}
+              className="w-full h-9 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+            />
+          </div>
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">
-              {payForm.type === 'customer_receipt' ? 'Customer' : 'Supplier'}
+              {payForm.type === 'customer_receipt' ? 'Customer *' : 'Supplier *'}
             </label>
             <select
               value={payForm.partyId || ''}
               onChange={(e) => setPayForm({ ...payForm, partyId: e.target.value, refId: '' })}
               className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
-              {(payForm.type === 'customer_receipt' ? state.customers : state.suppliers).map((p) => (
+              <option value="">-- Select Party --</option>
+              {(payForm.type === 'customer_receipt' ? customers : suppliers).map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
@@ -520,7 +993,8 @@ export function AccountsPage() {
               <input
                 type="number"
                 required
-                min="1"
+                min="0.01"
+                step="0.01"
                 value={payForm.amount || ''}
                 onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
                 className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
@@ -540,14 +1014,13 @@ export function AccountsPage() {
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Mode</label>
               <select
-                value={payForm.mode || 'UPI'}
+                value={payForm.mode || 'upi'}
                 onChange={(e) => setPayForm({ ...payForm, mode: e.target.value })}
                 className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
-                <option>UPI</option>
-                <option>Cash</option>
-                <option>Card</option>
-                <option>Bank Transfer</option>
+                {PAYMENT_MODES.map((m) => (
+                  <option key={m.value} value={m.value}>{m.label}</option>
+                ))}
               </select>
             </div>
             <div>
@@ -566,21 +1039,38 @@ export function AccountsPage() {
       {/* Expense Modal */}
       <Modal
         open={expModal}
-        onClose={() => setExpModal(false)}
+        onClose={() => {
+          if (!expSaving) setExpModal(false);
+        }}
         title="Log Operating Expense"
         size="sm"
         footer={
           <>
-            <button type="button" onClick={() => setExpModal(false)} className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setExpModal(false)}
+              disabled={expSaving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
               Cancel
             </button>
-            <button type="submit" form="exp-form" className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer">
-              Save Expense
+            <button
+              type="submit"
+              form="exp-form"
+              disabled={expSaving}
+              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              {expSaving ? 'Saving...' : 'Save Expense'}
             </button>
           </>
         }
       >
         <form id="exp-form" onSubmit={handleExpSubmit} className="space-y-3">
+          {expError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {expError}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Category</label>
@@ -590,7 +1080,7 @@ export function AccountsPage() {
                 className="w-full h-9 px-2 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
                 {EXPENSE_CATEGORIES.map((c) => (
-                  <option key={c}>{c}</option>
+                  <option key={c} value={c}>{c}</option>
                 ))}
               </select>
             </div>
@@ -620,7 +1110,8 @@ export function AccountsPage() {
               <input
                 type="number"
                 required
-                min="1"
+                min="0.01"
+                step="0.01"
                 value={expForm.amount || ''}
                 onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })}
                 className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
@@ -629,14 +1120,13 @@ export function AccountsPage() {
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Mode</label>
               <select
-                value={expForm.mode || 'Bank Transfer'}
+                value={expForm.mode || 'bank_transfer'}
                 onChange={(e) => setExpForm({ ...expForm, mode: e.target.value })}
                 className="w-full h-9 px-2 text-[13px] border border-slate-300 rounded-lg bg-white"
               >
-                <option>Bank Transfer</option>
-                <option>UPI</option>
-                <option>Cash</option>
-                <option>Card</option>
+                {PAYMENT_MODES.map((m) => (
+                  <option key={m.value} value={m.value}>{m.label}</option>
+                ))}
               </select>
             </div>
           </div>

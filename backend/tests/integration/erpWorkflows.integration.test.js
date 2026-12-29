@@ -839,5 +839,52 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
       .delete(`/api/service-jobs/${jobId}`)
       .set('Authorization', `Bearer ${ownerToken}`);
     expect(delJobRes.status).toBe(200);
+
+    // 13. Verify enriched Payments, On-Account receipt balance adjustment, payment cancel, and Expense delete
+    const paymentsListRes = await request(app)
+      .get('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(paymentsListRes.status).toBe(200);
+    const allocatedPay = paymentsListRes.body.data.find((p) => p.paymentNumber === 'PAY-2026-001');
+    expect(allocatedPay.partyName).toBe('Rahul Patel');
+    expect(allocatedPay.refNumber).toBe('STM-2026-001');
+
+    // On-account receipt of 500 reduces Rahul Patel's openingBalance receivable (1500 -> 1000)
+    const onAccountRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'receipt',
+        partyType: 'Customer',
+        partyId: customerId,
+        paymentNumber: 'REC-ONACCT-001',
+        amount: 500,
+        paymentMode: 'cash'
+      });
+    expect(onAccountRes.status).toBe(201);
+    const onAccountId = onAccountRes.body.data._id;
+
+    let custBalRes = await request(app).get('/api/customers').set('Authorization', `Bearer ${ownerToken}`);
+    expect(custBalRes.body.data[0].balance).toBe(1000);
+
+    // Cancelling the on-account receipt restores balance back to 1500
+    const cancelOnAcctRes = await request(app)
+      .patch(`/api/payments/${onAccountId}/cancel`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(cancelOnAcctRes.status).toBe(200);
+    expect(cancelOnAcctRes.body.data.status).toBe('cancelled');
+
+    custBalRes = await request(app).get('/api/customers').set('Authorization', `Bearer ${ownerToken}`);
+    expect(custBalRes.body.data[0].balance).toBe(1500);
+
+    const expListRes = await request(app).get('/api/expenses').set('Authorization', `Bearer ${ownerToken}`);
+    expect(expListRes.status).toBe(200);
+    expect(expListRes.body.data).toHaveLength(1);
+    const expId = expListRes.body.data[0]._id;
+
+    const delExpRes = await request(app)
+      .delete(`/api/expenses/${expId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(delExpRes.status).toBe(200);
   }, 30000);
 });

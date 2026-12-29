@@ -212,10 +212,13 @@ export const salesReturnApi = createResourceApi('/sales-returns', {
   canDelete: false
 });
 
-export const paymentApi = createResourceApi('/payments', {
-  canUpdate: false,
-  canDelete: false
-});
+export const paymentApi = {
+  ...createResourceApi('/payments', {
+    canUpdate: false,
+    canDelete: false
+  }),
+  cancel: (id) => apiClient.patch(`/payments/${id}/cancel`)
+};
 
 export const paymentAllocationApi = createResourceApi('/payment-allocations', {
   canGetById: false,
