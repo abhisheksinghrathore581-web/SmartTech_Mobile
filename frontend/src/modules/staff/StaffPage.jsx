@@ -280,7 +280,7 @@ export function StaffPage() {
           status: form.isActive ? 'active' : 'inactive',
         };
         if (form.roleId) userPayload.roleId = form.roleId;
-        if (email) userPayload.email = email;
+        if (email && editing?.roleName !== 'Owner') userPayload.email = email;
         if (password) userPayload.password = password;
         await api.users.update(linkedUserId, userPayload);
       } else if (email) {
@@ -1012,11 +1012,24 @@ export function StaffPage() {
               </label>
               <input
                 type="email"
+                disabled={editing?.roleName === 'Owner'}
+                readOnly={editing?.roleName === 'Owner'}
                 value={form.email || ''}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg"
+                onChange={(e) => {
+                  if (editing?.roleName !== 'Owner') setForm({ ...form, email: e.target.value });
+                }}
+                className={`w-full h-9 px-3 text-[13px] rounded-lg ${
+                  editing?.roleName === 'Owner'
+                    ? 'border border-slate-200 bg-slate-50 text-slate-600 cursor-not-allowed'
+                    : 'border border-slate-300'
+                }`}
                 placeholder="staff@smarttechmobile.local"
               />
+              {editing?.roleName === 'Owner' && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Read-only — tenant subscription is active on this email.
+                </p>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>

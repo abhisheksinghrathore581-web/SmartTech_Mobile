@@ -179,15 +179,7 @@ async function updateTenantProfile(actingUserId, tenantId, data) {
 
   if (ownerUser) {
     if (nextAdminEmail && nextAdminEmail !== ownerUser.email) {
-      const conflictUser = await User.findOne({
-        email: nextAdminEmail,
-        _id: { $ne: ownerUser._id }
-      })
-        .select('_id')
-        .lean();
-      if (conflictUser) {
-        throw new ApiError(409, 'An account with this Admin Login Email already exists.');
-      }
+      throw new ApiError(403, 'Tenant Owner login email is read-only and cannot be changed.');
     }
   } else if (nextAdminPassword || nextAdminEmail) {
     if (!nextAdminEmail || !nextAdminPassword) {
@@ -212,10 +204,6 @@ async function updateTenantProfile(actingUserId, tenantId, data) {
 
   let credentialsUpdated = false;
   if (ownerUser) {
-    if (nextAdminEmail && nextAdminEmail !== ownerUser.email) {
-      ownerUser.email = nextAdminEmail;
-      credentialsUpdated = true;
-    }
     if (nextAdminPassword) {
       ownerUser.password = nextAdminPassword;
       credentialsUpdated = true;

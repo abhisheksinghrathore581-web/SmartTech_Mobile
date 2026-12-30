@@ -292,21 +292,33 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
       expect(dottedLoginRes.status).toBe(200);
       expect(dottedLoginRes.body.data.user.email).toBe('ravi.verma@gmail.com');
 
-      // Super Admin can change a tenant Owner's password and login email via Edit Tenant Profile
+      // Store email is editable by Super Admin, while existing Tenant Owner login email is read-only
       const dottedTenantId = dottedTenantRes.body.data._id;
+      const updateStoreEmailRes = await request(app)
+        .put(`/api/sa/tenants/${dottedTenantId}`)
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({ email: 'updated.store@gmail.com' });
+      expect(updateStoreEmailRes.status).toBe(200);
+      expect(updateStoreEmailRes.body.data.email).toBe('updated.store@gmail.com');
+
+      const blockedAdminEmailRes = await request(app)
+        .put(`/api/sa/tenants/${dottedTenantId}`)
+        .set('Authorization', `Bearer ${saToken}`)
+        .send({ adminEmail: 'changed.owner@gmail.com' });
+      expect(blockedAdminEmailRes.status).toBe(403);
+
+      // Super Admin can still change a tenant Owner's password via Edit Tenant Profile
       const updatePwdRes = await request(app)
         .put(`/api/sa/tenants/${dottedTenantId}`)
         .set('Authorization', `Bearer ${saToken}`)
         .send({
           businessName: 'Dotted Gmail Mobile',
           ownerName: 'Ravi Verma',
-          email: 'store.dotted@gmail.com',
           phone: '9822222255',
-          adminEmail: 'ravi.owner@gmail.com',
           adminPassword: 'NewTenantPass99!'
         });
       expect(updatePwdRes.status).toBe(200);
-      expect(updatePwdRes.body.data.adminEmail).toBe('ravi.owner@gmail.com');
+      expect(updatePwdRes.body.data.adminEmail).toBe('ravi.verma@gmail.com');
 
       const oldPwdLoginRes = await request(app)
         .post('/api/auth/login')
@@ -315,16 +327,36 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
 
       const newPwdLoginRes = await request(app)
         .post('/api/auth/login')
-        .send({ email: 'ravi.owner@gmail.com', password: 'NewTenantPass99!' });
+        .send({ email: 'ravi.verma@gmail.com', password: 'NewTenantPass99!' });
       expect(newPwdLoginRes.status).toBe(200);
-      expect(newPwdLoginRes.body.data.user.email).toBe('ravi.owner@gmail.com');
+      expect(newPwdLoginRes.body.data.user.email).toBe('ravi.verma@gmail.com');
     }
 
-    // Authenticated user can view and edit own profile and change password
+    // Authenticated user can view and edit own profile and change password; Owner email stays read-only while Store Email and regular users' profile emails are editable
     const meRes = await request(app)
       .get('/api/auth/me')
       .set('Authorization', `Bearer ${ownerToken}`);
     expect(meRes.status).toBe(200);
+
+    const blockedOwnerProfileEmailRes = await request(app)
+      .put('/api/auth/profile')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ email: 'different.owner@smarttech.local' });
+    expect(blockedOwnerProfileEmailRes.status).toBe(403);
+
+    const allowedStoreEmailRes = await request(app)
+      .put('/api/tenant')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ email: 'store.contact@smarttech.local' });
+    expect(allowedStoreEmailRes.status).toBe(200);
+    expect(allowedStoreEmailRes.body.data.email).toBe('store.contact@smarttech.local');
+
+    const salesProfileEmailRes = await request(app)
+      .put('/api/auth/profile')
+      .set('Authorization', `Bearer ${salesToken}`)
+      .send({ email: 'sales.updated@smarttech.local' });
+    expect(salesProfileEmailRes.status).toBe(200);
+    expect(salesProfileEmailRes.body.data.email).toBe('sales.updated@smarttech.local');
 
     const wrongPwdRes = await request(app)
       .put('/api/auth/profile')

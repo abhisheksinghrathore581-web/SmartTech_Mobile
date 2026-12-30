@@ -53,6 +53,14 @@ async function createUser(tenantId, data) {
 
 async function updateUser(tenantId, userId, data) {
   const user = await findTenantRecord(User, userId, tenantId, { label: 'User' });
+  const currentRole = await Role.findById(user.roleId).select('name').lean();
+
+  if (data.email !== undefined && String(data.email).trim().toLowerCase() !== user.email) {
+    if (currentRole?.name === 'Owner') {
+      throw new ApiError(403, 'Tenant subscription email is read-only and cannot be changed.');
+    }
+    user.email = data.email;
+  }
 
   if (data.roleId !== undefined) {
     const role = await findTenantRecord(Role, data.roleId, tenantId, { label: 'Role' });
@@ -62,9 +70,6 @@ async function updateUser(tenantId, userId, data) {
     user.roleId = role._id;
   }
 
-  if (data.email !== undefined) {
-    user.email = data.email;
-  }
   if (data.password !== undefined) {
     user.password = data.password;
   }

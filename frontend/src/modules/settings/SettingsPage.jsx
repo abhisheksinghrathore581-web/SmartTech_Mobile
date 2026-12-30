@@ -145,7 +145,7 @@ export function SettingsPage() {
         }),
       ]);
 
-      notify('Store profile and settings saved to MongoDB.', 'success');
+      notify('Store profile and settings saved.', 'success');
       await Promise.all([loadSettings(), refreshDashboard()]);
     } catch (err) {
       setFormError(extractApiError(err, 'Failed to save store settings.'));

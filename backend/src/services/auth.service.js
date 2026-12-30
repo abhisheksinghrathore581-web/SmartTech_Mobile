@@ -161,9 +161,14 @@ async function updateOwnProfile(userId, _tenantId, payload = {}) {
     throw new ApiError(404, 'User not found.');
   }
 
+  const role = await Role.findById(user.roleId).lean();
+
   if (payload.email !== undefined) {
     const normalizedEmail = String(payload.email).trim().toLowerCase();
     if (normalizedEmail !== user.email) {
+      if (user.tenantId && role?.name === 'Owner') {
+        throw new ApiError(403, 'Tenant subscription email is read-only and cannot be changed.');
+      }
       const existingEmail = await User.findOne({ email: normalizedEmail, _id: { $ne: user._id } }).lean();
       if (existingEmail) {
         throw new ApiError(409, 'Email address is already in use by another account.');
@@ -184,8 +189,6 @@ async function updateOwnProfile(userId, _tenantId, payload = {}) {
   }
 
   await user.save();
-
-  const role = await Role.findById(user.roleId).lean();
   if (user.tenantId && (payload.name !== undefined || payload.phone !== undefined)) {
     let staff = await Staff.findOne({ tenantId: user.tenantId, userId: user._id });
     if (staff) {

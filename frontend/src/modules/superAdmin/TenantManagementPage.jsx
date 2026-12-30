@@ -163,7 +163,7 @@ export function TenantManagementPage() {
         address: editForm.address,
         status: editForm.status,
       };
-      if (adminEmailTrimmed) {
+      if (!editTenant.adminEmail && adminEmailTrimmed) {
         payload.adminEmail = adminEmailTrimmed;
       }
       if (adminPasswordRaw) {
@@ -581,14 +581,29 @@ export function TenantManagementPage() {
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Admin Login Email</label>
                 <input
+                  disabled={Boolean(editTenant?.adminEmail)}
+                  readOnly={Boolean(editTenant?.adminEmail)}
                   type="email"
                   name="edit_tenant_owner_login_email"
                   autoComplete="off"
                   value={editForm.adminEmail || ''}
-                  onChange={(e) => setEditForm({ ...editForm, adminEmail: e.target.value })}
+                  onChange={(e) => {
+                    if (!editTenant?.adminEmail) {
+                      setEditForm({ ...editForm, adminEmail: e.target.value });
+                    }
+                  }}
                   placeholder="owner.login@example.com"
-                  className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+                  className={`w-full h-9.5 px-3 text-[13px] rounded-lg ${
+                    editTenant?.adminEmail
+                      ? 'border border-slate-200 bg-slate-50 text-slate-600 cursor-not-allowed'
+                      : 'border border-slate-300'
+                  }`}
                 />
+                {editTenant?.adminEmail && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Read-only — tenant Owner subscription email cannot be changed.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">

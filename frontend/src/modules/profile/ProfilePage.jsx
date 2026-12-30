@@ -7,6 +7,7 @@ import { formatDateTime, getInitials } from '../../utils/format';
 export function ProfilePage() {
   const { currentUser, dashboardData, updateProfile, notify } = useERP();
   const isPlatformSuperAdmin = Boolean(currentUser?.isPlatformSuperAdmin);
+  const isTenantEmailReadOnly = !isPlatformSuperAdmin && currentUser?.role === 'Owner';
   const [name, setName] = useState(currentUser?.name || '');
   const [phone, setPhone] = useState(currentUser?.phone || '');
   const [email, setEmail] = useState(currentUser?.email || '');
@@ -30,7 +31,7 @@ export function ProfilePage() {
       notify('Display name is required.', 'error');
       return;
     }
-    if (!email.trim()) {
+    if (!isTenantEmailReadOnly && !email.trim()) {
       notify('Email address is required.', 'error');
       return;
     }
@@ -40,15 +41,16 @@ export function ProfilePage() {
     }
     setSavingProfile(true);
     try {
-      await updateProfile(
-        isPlatformSuperAdmin
-          ? { email: email.trim() }
-          : {
-              name: name.trim(),
-              phone: phone.trim() || undefined,
-              email: email.trim(),
-            }
-      );
+      const payload = isPlatformSuperAdmin
+        ? { email: email.trim() }
+        : {
+            name: name.trim(),
+            phone: phone.trim() || undefined,
+          };
+      if (!isPlatformSuperAdmin && !isTenantEmailReadOnly) {
+        payload.email = email.trim();
+      }
+      await updateProfile(payload);
     } finally {
       setSavingProfile(false);
     }
@@ -181,12 +183,25 @@ export function ProfilePage() {
                 <input
                   id="profile-email"
                   type="email"
+                  disabled={isTenantEmailReadOnly}
+                  readOnly={isTenantEmailReadOnly}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full h-10 pl-9.5 pr-3 text-[13.5px] border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+                  onChange={(e) => {
+                    if (!isTenantEmailReadOnly) setEmail(e.target.value);
+                  }}
+                  className={`w-full h-10 pl-9.5 pr-3 text-[13.5px] rounded-lg focus:outline-none ${
+                    isTenantEmailReadOnly
+                      ? 'border border-slate-200 bg-slate-50 text-slate-600 cursor-not-allowed'
+                      : 'border border-slate-300 focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]'
+                  }`}
                   placeholder="you@smarttechmobile.local"
                 />
               </div>
+              {isTenantEmailReadOnly && (
+                <p className="mt-1 text-[11.5px] text-slate-500">
+                  Read-only — tenant subscription is active on this email.
+                </p>
+              )}
             </div>
 
             <div>
