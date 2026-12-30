@@ -31,6 +31,18 @@ const WARRANTY_TYPE_LABELS = Object.fromEntries(
   WARRANTY_TYPE_OPTIONS.map((o) => [o.value, o.label])
 );
 
+const PAYMENT_MODES = [
+  { value: 'upi', label: 'UPI' },
+  { value: 'cash', label: 'Cash' },
+  { value: 'card', label: 'Card' },
+  { value: 'bank_transfer', label: 'Bank Transfer' },
+  { value: 'cheque', label: 'Cheque' },
+];
+
+const PAYMENT_MODE_LABELS = Object.fromEntries(PAYMENT_MODES.map((m) => [m.value, m.label]));
+
+const UNDER_WARRANTY_TYPES = ['brand_warranty', 'store_warranty', 'in_warranty'];
+
 function extractApiError(err, fallback = 'Operation failed.') {
   if (Array.isArray(err?.errors) && err.errors.length > 0) {
     return err.errors.map((e) => e.message).join(' ');
@@ -98,7 +110,13 @@ function normalizeServiceJob(j) {
     assignedToName: j.assignedToName || j.assignedTo?.name || '',
     expectedDateStr: j.expectedDate ? String(j.expectedDate).slice(0, 10) : '',
     estimatedCost: Number(j.estimatedCost || 0),
+    partsCost: Number(j.partsCost || 0),
     finalCost: Number(j.finalCost || 0),
+    repairProfit: Number(j.repairProfit ?? (Number(j.finalCost || 0) - Number(j.partsCost || 0))),
+    paidAmount: Number(j.paidAmount || 0),
+    balanceAmount: Number(j.balanceAmount || 0),
+    paymentMode: j.paymentMode || '',
+    paymentNumber: j.paymentNumber || '',
   };
 }
 
@@ -115,7 +133,7 @@ function normalizeImei(im) {
 }
 
 export function WarrantyPage() {
-  const { hasPermission, requestConfirm, notify } = useERP();
+  const { hasPermission, refreshDashboard, requestConfirm, notify } = useERP();
   const canReadJobs = hasPermission('service_job', 'read');
   const canCreateJob = hasPermission('service_job', 'create');
   const canEditJob = hasPermission('service_job', 'update');
@@ -123,6 +141,8 @@ export function WarrantyPage() {
   const canReadImeis = hasPermission('imei', 'read');
   const canReadCustomers = hasPermission('customer', 'read');
   const canReadStaff = hasPermission('staff', 'read');
+  const canCreatePayment = hasPermission('payment', 'create');
+  const canReadDashboard = hasPermission('dashboard', 'read');
   const [jobs, setJobs] = useState([]);
   const [imeis, setImeis] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -179,8 +199,11 @@ export function WarrantyPage() {
     const active = jobs.filter((w) => !['delivered', 'cancelled'].includes(w.status)).length;
     const waiting = jobs.filter((w) => w.status === 'waiting_for_parts').length;
     const ready = jobs.filter((w) => w.status === 'ready').length;
-    const completed = jobs.filter((w) => w.status === 'delivered').length;
-    return { active, waiting, ready, completed };
+    const deliveredJobs = jobs.filter((w) => w.status === 'delivered');
+    const completed = deliveredJobs.length;
+    const deliveredRevenue = deliveredJobs.reduce((sum, w) => sum + (Number(w.finalCost) || 0), 0);
+    const deliveredProfit = deliveredJobs.reduce((sum, w) => sum + (Number(w.repairProfit) || 0), 0);
+    return { active, waiting, ready, completed, deliveredRevenue, deliveredProfit };
   }, [jobs]);
 
   const evaluateLookupRecord = (rec) => {
@@ -233,6 +256,7 @@ export function WarrantyPage() {
         ? `${prefillImei.productName}${prefillImei.variant ? ` (${prefillImei.variant})` : ''}`
         : '',
       invoiceNumber: prefillImei?.invoiceNumber || '',
+      warrantyExpiry: prefillImei?.warrantyExpiry || '',
       warrantyType: prefillImei
         ? (prefillInWarranty ? 'brand_warranty' : 'out_of_warranty')
         : 'brand_warranty',
@@ -240,7 +264,10 @@ export function WarrantyPage() {
       diagnosis: '',
       status: 'received',
       estimatedCost: 0,
+      partsCost: 0,
       finalCost: 0,
+      paymentMode: 'upi',
+      collectPayment: false,
       assignedTo: staffList[0]?.id || '',
     });
     setModalOpen(true);
@@ -249,37 +276,63 @@ export function WarrantyPage() {
   const openEditJob = (job) => {
     setEditing(job);
     setFormError('');
+    const matchedImei = job.imeiId ? imeis.find((im) => im.id === job.imeiId) : null;
     setForm({
       jobNumber: job.jobNumber,
       customerId: job.customerId,
       imeiId: job.imeiId || '',
       imeiInput: job.imeiNumber || '',
       productName: job.productName || '',
+      invoiceNumber: matchedImei?.invoiceNumber || '',
+      warrantyExpiry: matchedImei?.warrantyExpiry || '',
       warrantyType: job.warrantyType || 'out_of_warranty',
       issue: job.issue || '',
       diagnosis: job.diagnosis || '',
       status: job.status || 'received',
       estimatedCost: job.estimatedCost ?? 0,
+      partsCost: job.partsCost ?? 0,
       finalCost: job.finalCost ?? 0,
+      paymentMode: job.paymentMode || 'upi',
+      collectPayment: false,
       expectedDate: job.expectedDateStr || '',
       assignedTo: job.assignedTo || '',
     });
     setModalOpen(true);
   };
 
+  const applyImeiSelectionToForm = (matched, rawCleaned = '') => {
+    const expiryDate = matched?.warrantyExpiry ? String(matched.warrantyExpiry).slice(0, 10) : '';
+    const isEligible = Boolean(expiryDate && expiryDate >= todayISO());
+    setForm((prev) => {
+      const next = {
+        ...prev,
+        imeiInput: matched ? matched.imeiNumber : rawCleaned,
+        imeiId: matched ? matched.id : '',
+        productName: matched
+          ? `${matched.productName}${matched.variant ? ` (${matched.variant})` : ''}`
+          : rawCleaned
+            ? prev.productName
+            : '',
+        customerId: matched?.customerId || prev.customerId,
+        invoiceNumber: matched?.invoiceNumber || '',
+        warrantyExpiry: matched?.warrantyExpiry || '',
+      };
+      if (!editing && matched && matched.warrantyExpiry) {
+        next.warrantyType = isEligible ? 'brand_warranty' : 'out_of_warranty';
+        if (isEligible) {
+          next.estimatedCost = 0;
+          next.partsCost = 0;
+          next.finalCost = 0;
+        }
+      }
+      return next;
+    });
+  };
+
   const handleImeiFieldChange = (rawVal) => {
     const cleaned = rawVal.replace(/\D/g, '').slice(0, 15);
-    const matched = imeis.find((x) => x.imeiNumber === cleaned);
-    setForm((prev) => ({
-      ...prev,
-      imeiInput: cleaned,
-      imeiId: matched ? matched.id : '',
-      productName: matched
-        ? `${matched.productName}${matched.variant ? ` (${matched.variant})` : ''}`
-        : prev.productName,
-      customerId: matched?.customerId || prev.customerId,
-      invoiceNumber: matched?.invoiceNumber || '',
-    }));
+    const matched = imeis.find((x) => x.imeiNumber === cleaned) || null;
+    applyImeiSelectionToForm(matched, cleaned);
   };
 
   const handleSubmit = async (e) => {
@@ -307,6 +360,14 @@ export function WarrantyPage() {
       form.imeiId = matched.id;
     }
 
+    const finalCharge = Math.max(0, Number(form.finalCost) || 0);
+    const shopCost = Math.max(0, Number(form.partsCost) || 0);
+    const shouldCollect =
+      form.status === 'delivered' &&
+      finalCharge > 0 &&
+      canCreatePayment &&
+      Boolean(form.collectPayment);
+
     const payload = {
       customerId: form.customerId,
       imeiId: form.imeiId || null,
@@ -316,9 +377,15 @@ export function WarrantyPage() {
       diagnosis: String(form.diagnosis || '').trim(),
       status: form.status || 'received',
       estimatedCost: Math.max(0, Number(form.estimatedCost) || 0),
-      finalCost: Math.max(0, Number(form.finalCost) || 0),
+      partsCost: shopCost,
+      finalCost: finalCharge,
       expectedDate: form.expectedDate ? form.expectedDate : null,
     };
+
+    if (shouldCollect) {
+      payload.collectPayment = true;
+      payload.paymentMode = form.paymentMode || 'upi';
+    }
 
     if (!editing) {
       payload.jobNumber = String(form.jobNumber).trim().toUpperCase();
@@ -335,6 +402,7 @@ export function WarrantyPage() {
       }
       setModalOpen(false);
       await loadWarrantyData();
+      if (canReadDashboard) refreshDashboard();
     } catch (err) {
       setFormError(extractApiError(err, 'Failed to save service job.'));
     } finally {
@@ -353,6 +421,7 @@ export function WarrantyPage() {
           await api.serviceJobs.remove(row.id);
           notify(`Service job ${row.jobNumber} deleted.`, 'success');
           await loadWarrantyData();
+          if (canReadDashboard) refreshDashboard();
         } catch (err) {
           notify(extractApiError(err, 'Failed to delete service job.'), 'error');
         }
@@ -431,7 +500,11 @@ export function WarrantyPage() {
         <StatCard
           label="Delivered"
           value={String(metrics.completed)}
-          subtext="Closed warranty claims"
+          subtext={
+            metrics.deliveredRevenue > 0 || metrics.deliveredProfit !== 0
+              ? `Sales: ${formatINR(metrics.deliveredRevenue)} · Profit: ${formatINR(metrics.deliveredProfit)}`
+              : 'Closed warranty claims'
+          }
           icon={PackageCheck}
           tone="success"
           loading={loading && jobs.length === 0}
@@ -612,9 +685,16 @@ export function WarrantyPage() {
             label: 'Est. / Final',
             cellClassName: 'md:whitespace-nowrap',
             render: (r) => (
-              <span className="tabular-nums text-[13px] font-medium text-slate-800 md:whitespace-nowrap">
-                {r.finalCost > 0 ? formatINR(r.finalCost) : r.estimatedCost > 0 ? `Est. ${formatINR(r.estimatedCost)}` : 'Free / Warranty'}
-              </span>
+              <div className="tabular-nums md:whitespace-nowrap">
+                <div className="text-[13px] font-medium text-slate-800">
+                  {r.finalCost > 0 ? formatINR(r.finalCost) : r.estimatedCost > 0 ? `Est. ${formatINR(r.estimatedCost)}` : 'Free / Warranty'}
+                </div>
+                {r.status === 'delivered' && (r.finalCost > 0 || r.partsCost > 0) && (
+                  <div className={`text-[11px] font-medium ${r.repairProfit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                    Profit: {formatINR(r.repairProfit)}
+                  </div>
+                )}
+              </div>
             ),
           },
           { key: 'status', label: 'Status', render: (r) => <StatusText status={r.status} /> },
@@ -718,16 +798,8 @@ export function WarrantyPage() {
             <Select
               value={form.imeiId || ''}
               onChange={(e) => {
-                const chosen = imeis.find((x) => x.id === e.target.value);
-                setForm({
-                  ...form,
-                  imeiId: e.target.value,
-                  imeiInput: chosen?.imeiNumber || '',
-                  productName: chosen
-                    ? `${chosen.productName}${chosen.variant ? ` (${chosen.variant})` : ''}`
-                    : '',
-                  customerId: chosen?.customerId || form.customerId,
-                });
+                const chosen = imeis.find((x) => x.id === e.target.value) || null;
+                applyImeiSelectionToForm(chosen, '');
               }}
               className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg bg-white"
             >
@@ -753,13 +825,35 @@ export function WarrantyPage() {
             <div className="sm:col-span-2 text-[12px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
               Linked Device: <strong className="text-slate-900">{form.productName}</strong>
               {form.invoiceNumber ? ` · Invoice ${form.invoiceNumber}` : ''}
+              {form.warrantyExpiry ? (
+                <>
+                  {' · '}Warranty till <strong className="text-slate-900">{formatDate(form.warrantyExpiry)}</strong>{' '}
+                  <span className={String(form.warrantyExpiry).slice(0, 10) >= todayISO() ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                    ({String(form.warrantyExpiry).slice(0, 10) >= todayISO() ? 'Eligible' : 'Expired'})
+                  </span>
+                </>
+              ) : null}
             </div>
           )}
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Warranty Type</label>
             <Select
               value={form.warrantyType || 'brand_warranty'}
-              onChange={(e) => setForm({ ...form, warrantyType: e.target.value })}
+              onChange={(e) => {
+                const nextType = e.target.value;
+                setForm((prev) => {
+                  const updates = { ...prev, warrantyType: nextType };
+                  if (!editing && UNDER_WARRANTY_TYPES.includes(nextType)) {
+                    updates.estimatedCost = 0;
+                    updates.finalCost = 0;
+                    if (nextType === 'brand_warranty') {
+                      updates.partsCost = 0;
+                    }
+                    updates.collectPayment = false;
+                  }
+                  return updates;
+                });
+              }}
               className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               {WARRANTY_TYPE_OPTIONS.map((o) => (
@@ -771,7 +865,20 @@ export function WarrantyPage() {
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Job Status</label>
             <Select
               value={form.status || 'received'}
-              onChange={(e) => setForm({ ...form, status: e.target.value })}
+              onChange={(e) => {
+                const nextStatus = e.target.value;
+                setForm((prev) => ({
+                  ...prev,
+                  status: nextStatus,
+                  collectPayment:
+                    nextStatus === 'delivered' &&
+                    canCreatePayment &&
+                    !editing?.paymentNumber &&
+                    Number(prev.finalCost || 0) > 0
+                      ? true
+                      : prev.collectPayment,
+                }));
+              }}
               className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               {JOB_STATUS_OPTIONS.map((s) => (
@@ -779,6 +886,15 @@ export function WarrantyPage() {
               ))}
             </Select>
           </div>
+          {UNDER_WARRANTY_TYPES.includes(form.warrantyType) && (
+            <div className="sm:col-span-2 text-[12px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+              {form.warrantyType === 'brand_warranty'
+                ? 'Brand Warranty: Customer pays ₹0 (no sale billed). Sold IMEIs automatically switch to "In Service" until delivered or cancelled.'
+                : form.warrantyType === 'store_warranty'
+                  ? 'Store Warranty: Customer pays ₹0. Enter Parts / Shop Cost (₹) if your store pays for spare parts or repairs.'
+                  : 'Under Warranty: Customer pays ₹0 unless additional non-warranty charges apply.'}
+            </div>
+          )}
           <div>
             <label className="block text-[12px] font-medium text-slate-700 mb-1">Assigned Technician</label>
             <Select
@@ -822,28 +938,102 @@ export function WarrantyPage() {
               className="w-full px-3 py-2 text-[13px] border border-slate-300 rounded-lg"
             />
           </div>
-          <div>
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">Estimated Cost (₹)</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={form.estimatedCost ?? 0}
-              onChange={(e) => setForm({ ...form, estimatedCost: e.target.value })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
-            />
+          <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Estimated Cost (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.estimatedCost ?? 0}
+                onChange={(e) => setForm({ ...form, estimatedCost: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Parts / Shop Cost (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.partsCost ?? 0}
+                onChange={(e) => setForm({ ...form, partsCost: e.target.value })}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Final Charge (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.finalCost ?? 0}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    finalCost: val,
+                    collectPayment:
+                      prev.status === 'delivered' &&
+                      canCreatePayment &&
+                      !editing?.paymentNumber &&
+                      Number(val || 0) > 0
+                        ? true
+                        : Number(val || 0) <= 0
+                          ? false
+                          : prev.collectPayment,
+                  }));
+                }}
+                className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">Final Cost (₹)</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={form.finalCost ?? 0}
-              onChange={(e) => setForm({ ...form, finalCost: e.target.value })}
-              className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
-            />
-          </div>
+
+          {(Number(form.finalCost || 0) > 0 || Number(form.partsCost || 0) > 0) && (
+            <div className="sm:col-span-2 flex items-center justify-between text-[12.5px] bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 tabular-nums">
+              <span className="text-slate-600">
+                Repair Profit ({formatINR(Number(form.finalCost || 0))} − {formatINR(Number(form.partsCost || 0))})
+              </span>
+              <span className={`font-semibold ${(Number(form.finalCost || 0) - Number(form.partsCost || 0)) >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                {formatINR((Number(form.finalCost || 0) - Number(form.partsCost || 0)))}
+              </span>
+            </div>
+          )}
+
+          {form.status === 'delivered' && Number(form.finalCost || 0) > 0 && (
+            editing?.paymentNumber && editing.balanceAmount <= 0 ? (
+              <div className="sm:col-span-2 text-[12px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                Payment Recorded: <strong className="font-mono">{editing.paymentNumber}</strong> (
+                {PAYMENT_MODE_LABELS[editing.paymentMode] || editing.paymentMode || 'Paid'}) — Included in Sales, Receipts &amp; Profit.
+              </div>
+            ) : canCreatePayment ? (
+              <div className="sm:col-span-2 bg-blue-50/60 border border-blue-200 rounded-lg p-3 space-y-2.5">
+                <label className="flex items-center gap-2 text-[12.5px] font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.collectPayment)}
+                    onChange={(e) => setForm({ ...form, collectPayment: e.target.checked })}
+                    className="rounded border-slate-300 text-[#2563EB]"
+                  />
+                  <span>Collect {formatINR(Number(form.finalCost || 0))} now &amp; record receipt in Accounts</span>
+                </label>
+                {form.collectPayment && (
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-600 mb-1">Payment Mode</label>
+                    <Select
+                      value={form.paymentMode || 'upi'}
+                      onChange={(e) => setForm({ ...form, paymentMode: e.target.value })}
+                      className="w-full h-9 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                    >
+                      {PAYMENT_MODES.map((m) => (
+                        <option key={m.value} value={m.value}>{m.label}</option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
+              </div>
+            ) : null
+          )}
         </form>
       </Modal>
     </div>

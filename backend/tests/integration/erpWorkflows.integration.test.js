@@ -1368,4 +1368,160 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(supFinalRes.body.data.find((s) => s._id === supBId).balance).toBe(0);
     expect(dashFinalRes.body.data.metrics.totalPayables).toBe(0);
   }, 30000);
+
+  test('warranty IMEI in_service automation and paid repair sales/profit integration work end-to-end', async () => {
+    const { ownerToken } = await setupAuthenticatedOwner();
+
+    // Seed Customer, Supplier, Brand, Category, Product (IMEI-tracked, 12m warranty), Purchase & Sale
+    const [brandRes, catRes, supRes, custRes] = await Promise.all([
+      request(app).post('/api/brands').set('Authorization', `Bearer ${ownerToken}`).send({ name: 'Apple' }),
+      request(app)
+        .post('/api/categories')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Smartphones', type: 'smartphone', defaultGst: 18, trackImei: true }),
+      request(app)
+        .post('/api/suppliers')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Apple India Dist', phone: '9876543211' }),
+      request(app)
+        .post('/api/customers')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Walk-in Repair Cust', phone: '9812345678', customerType: 'walkin' })
+    ]);
+
+    const prodRes = await request(app)
+      .post('/api/products')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        brandId: brandRes.body.data._id,
+        categoryId: catRes.body.data._id,
+        name: 'iPhone 16',
+        sku: 'IPH-16',
+        trackImei: true,
+        warrantyMonths: 12,
+        mrp: 79900,
+        purchasePrice: 60000,
+        sellingPrice: 70000,
+        gstRate: 18,
+        currentStock: 0
+      });
+    const productId = prodRes.body.data._id;
+
+    const poRes = await request(app)
+      .post('/api/purchases')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        supplierId: supRes.body.data._id,
+        purchaseNumber: 'PO-SRV-001',
+        items: [{ productId, quantity: 1, unitPrice: 60000, gstRate: 18, imeis: [{ imeiNumber: '359999999999991' }] }]
+      });
+    expect(poRes.status).toBe(201);
+
+    const imeisRes = await request(app).get('/api/imeis').set('Authorization', `Bearer ${ownerToken}`);
+    const imeiId = imeisRes.body.data[0]._id;
+    const customerId = custRes.body.data._id;
+
+    const saleRes = await request(app)
+      .post('/api/sales')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        customerId,
+        invoiceNumber: 'STM-SRV-001',
+        items: [{ productId, quantity: 1, unitPrice: 70000, gstRate: 18, imeiIds: [imeiId] }],
+        paidAmount: 82600
+      });
+    expect(saleRes.status).toBe(201);
+    expect((await IMEI.findById(imeiId)).status).toBe('sold');
+
+    // 1. Opening a Brand Warranty service job flips sold IMEI -> in_service
+    const warrantyJobRes = await request(app)
+      .post('/api/service-jobs')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        customerId,
+        imeiId,
+        jobNumber: 'JOB-WR-001',
+        warrantyType: 'brand_warranty',
+        issue: 'Speaker distortion under warranty',
+        status: 'in_progress',
+        estimatedCost: 0,
+        partsCost: 0,
+        finalCost: 0
+      });
+    expect(warrantyJobRes.status).toBe(201);
+    expect((await IMEI.findById(imeiId)).status).toBe('in_service');
+
+    // Closing under Brand Warranty restores IMEI -> sold cleanly with ₹0 repair revenue/profit
+    const closeWarrantyRes = await request(app)
+      .put(`/api/service-jobs/${warrantyJobRes.body.data._id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'delivered', finalCost: 0, partsCost: 0 });
+    expect(closeWarrantyRes.status).toBe(200);
+    expect((await IMEI.findById(imeiId)).status).toBe('sold');
+
+    // 2. Paid out-of-warranty repair on walk-in customer (₹1,500 charge - ₹400 parts = ₹1,100 profit)
+    const paidJobRes = await request(app)
+      .post('/api/service-jobs')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        customerId,
+        jobNumber: 'JOB-PAID-001',
+        warrantyType: 'out_of_warranty',
+        issue: 'Back glass & charging port replacement',
+        status: 'in_progress',
+        estimatedCost: 1500,
+        partsCost: 400
+      });
+    expect(paidJobRes.status).toBe(201);
+    const paidJobId = paidJobRes.body.data._id;
+
+    const deliverPaidRes = await request(app)
+      .put(`/api/service-jobs/${paidJobId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        status: 'delivered',
+        finalCost: 1500,
+        partsCost: 400,
+        collectPayment: true,
+        paymentMode: 'upi'
+      });
+    expect(deliverPaidRes.status).toBe(200);
+    expect(deliverPaidRes.body.data.repairProfit).toBe(1100);
+    expect(deliverPaidRes.body.data.paidAmount).toBe(1500);
+    expect(deliverPaidRes.body.data.balanceAmount).toBe(0);
+    expect(deliverPaidRes.body.data.paymentNumber).toMatch(/^SRV-/);
+
+    const [dashRes, custAfterRes, payListRes] = await Promise.all([
+      request(app).get('/api/dashboard').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/customers').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/payments').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+
+    // Product netSales = 82,600; Product excl GST = 70,000; COGS = 60,000 -> Product Profit = 10,000
+    // Repair revenue = 1,500; Repair cost = 400 -> Repair Profit = 1,100
+    expect(dashRes.body.data.metrics.serviceRevenue).toBe(1500);
+    expect(dashRes.body.data.metrics.serviceCost).toBe(400);
+    expect(dashRes.body.data.metrics.serviceProfit).toBe(1100);
+    expect(dashRes.body.data.metrics.netSales).toBe(84100);
+    expect(dashRes.body.data.metrics.grossProfit).toBe(11100);
+    expect(dashRes.body.data.metrics.netProfit).toBe(11100);
+    expect(dashRes.body.data.metrics.totalReceivables).toBe(0);
+    expect(custAfterRes.body.data[0].balance).toBe(0);
+    expect(payListRes.body.data.some((p) => p.refNumber === 'JOB-PAID-001' && p.amount === 1500)).toBe(true);
+
+    // 3. Cancelling a delivered paid service job reverses its receipt & service revenue cleanly
+    const cancelPaidJobRes = await request(app)
+      .put(`/api/service-jobs/${paidJobId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'cancelled' });
+    expect(cancelPaidJobRes.status).toBe(200);
+    expect(cancelPaidJobRes.body.data.paidAmount).toBe(0);
+
+    const dashAfterCancelRes = await request(app)
+      .get('/api/dashboard')
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(dashAfterCancelRes.body.data.metrics.serviceRevenue).toBe(0);
+    expect(dashAfterCancelRes.body.data.metrics.netSales).toBe(82600);
+    expect(dashAfterCancelRes.body.data.metrics.netProfit).toBe(10000);
+  }, 30000);
 });

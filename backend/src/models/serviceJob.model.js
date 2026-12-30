@@ -59,10 +59,32 @@ const serviceJobSchema = new mongoose.Schema(
       min: [0, 'Estimated cost cannot be negative'],
       default: 0
     },
+    partsCost: {
+      type: Number,
+      min: [0, 'Parts / shop cost cannot be negative'],
+      default: 0
+    },
     finalCost: {
       type: Number,
       min: [0, 'Final cost cannot be negative'],
       default: 0
+    },
+    paymentMode: {
+      type: String,
+      enum: {
+        values: ['', 'cash', 'card', 'upi', 'bank_transfer', 'cheque', 'other'],
+        message: 'Invalid payment mode'
+      },
+      default: ''
+    },
+    paymentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Payment',
+      default: null
+    },
+    imeiPreviousStatus: {
+      type: String,
+      default: ''
     },
     expectedDate: {
       type: Date,

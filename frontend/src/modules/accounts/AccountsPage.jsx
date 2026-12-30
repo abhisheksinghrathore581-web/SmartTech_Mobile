@@ -92,6 +92,7 @@ export function AccountsPage() {
   const canReadSalesReturns = hasPermission('sales_return', 'read');
   const canReadPurchases = hasPermission('purchase', 'read');
   const canReadPurchaseReturns = hasPermission('purchase_return', 'read');
+  const canReadJobs = hasPermission('service_job', 'read');
 
   const [customers, setCustomers] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -101,6 +102,7 @@ export function AccountsPage() {
   const [salesReturns, setSalesReturns] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [purchaseReturns, setPurchaseReturns] = useState([]);
+  const [serviceJobs, setServiceJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -130,6 +132,7 @@ export function AccountsPage() {
         canReadSalesReturns ? fetchAllPages(api.salesReturns) : Promise.resolve([]),
         canReadPurchases ? fetchAllPages(api.purchases) : Promise.resolve([]),
         canReadPurchaseReturns ? fetchAllPages(api.purchaseReturns) : Promise.resolve([]),
+        canReadJobs ? fetchAllPages(api.serviceJobs) : Promise.resolve([]),
       ]);
       const custRows = results[0].status === 'fulfilled' ? results[0].value : [];
       const supRows = results[1].status === 'fulfilled' ? results[1].value : [];
@@ -139,6 +142,7 @@ export function AccountsPage() {
       const srRows = results[5].status === 'fulfilled' ? results[5].value : [];
       const poRows = results[6].status === 'fulfilled' ? results[6].value : [];
       const prRows = results[7].status === 'fulfilled' ? results[7].value : [];
+      const jobRows = results[8].status === 'fulfilled' ? results[8].value : [];
 
       const normCusts = custRows.map((c) => ({
         ...c,
@@ -221,6 +225,17 @@ export function AccountsPage() {
           refundableAmount: Number(pr.refundableAmount || 0),
         }))
       );
+      setServiceJobs(
+        jobRows.map((j) => ({
+          ...j,
+          id: String(j._id),
+          customerId: String(j.customerId?._id || j.customerId || ''),
+          date: (j.completedAt || j.createdAt) ? String(j.completedAt || j.createdAt).slice(0, 10) : '',
+          finalCost: Number(j.finalCost || 0),
+          paidAmount: Number(j.paidAmount || 0),
+          balanceAmount: Number(j.balanceAmount ?? 0),
+        }))
+      );
 
       setLedgerPartyId((prev) => {
         if (prev) return prev;
@@ -244,6 +259,7 @@ export function AccountsPage() {
     canReadSalesReturns,
     canReadPurchases,
     canReadPurchaseReturns,
+    canReadJobs,
   ]);
 
   useEffect(() => {
@@ -336,7 +352,7 @@ export function AccountsPage() {
   const openRefs = useMemo(() => {
     if (!payModal || !payForm.partyId) return [];
     if (payForm.type === 'customer_receipt') {
-      return sales
+      const openInvoices = sales
         .filter(
           (s) =>
             ['completed', 'partially_returned'].includes(s.status) &&
@@ -346,10 +362,26 @@ export function AccountsPage() {
         )
         .map((s) => ({
           id: s.id,
+          invoiceType: 'Sales',
           label: s.invoiceNumber,
           balance: s.netBalanceAmount,
           allocatableMax: s.balanceAmount,
         }));
+      const openServiceBills = serviceJobs
+        .filter(
+          (j) =>
+            j.status === 'delivered' &&
+            j.customerId === payForm.partyId &&
+            j.balanceAmount > 0
+        )
+        .map((j) => ({
+          id: j.id,
+          invoiceType: 'ServiceJob',
+          label: `${j.jobNumber} (Repair)`,
+          balance: j.balanceAmount,
+          allocatableMax: j.balanceAmount,
+        }));
+      return [...openInvoices, ...openServiceBills];
     }
     if (payForm.type === 'supplier_refund') {
       return purchaseReturns
@@ -374,7 +406,7 @@ export function AccountsPage() {
         balance: p.balanceAmount,
         allocatableMax: Math.max(0, round2(p.grandTotal - p.paidAmount)),
       }));
-  }, [payModal, payForm.type, payForm.partyId, sales, purchases, purchaseReturns]);
+  }, [payModal, payForm.type, payForm.partyId, sales, serviceJobs, purchases, purchaseReturns]);
 
   const handlePaySubmit = async (e) => {
     e.preventDefault();
@@ -407,7 +439,7 @@ export function AccountsPage() {
       const allocAmt = refDoc ? round2(Math.min(amount, refDoc.allocatableMax)) : amount;
       if (allocAmt > 0) {
         allocations.push({
-          invoiceType: isCustomer ? 'Sales' : isSupplierRefund ? 'PurchaseReturn' : 'Purchase',
+          invoiceType: refDoc?.invoiceType || (isCustomer ? 'Sales' : isSupplierRefund ? 'PurchaseReturn' : 'Purchase'),
           invoiceId: payForm.refId,
           allocatedAmount: allocAmt,
         });
@@ -545,6 +577,18 @@ export function AccountsPage() {
           credit: 0,
         })
       );
+
+      serviceJobs
+        .filter((j) => j.customerId === ledgerPartyId && j.status === 'delivered' && j.finalCost > 0)
+        .forEach((j) =>
+          rows.push({
+            id: `srv_${j.id}`,
+            date: j.date,
+            particular: `Service Job ${j.jobNumber} (Repair)`,
+            debit: j.finalCost,
+            credit: 0,
+          })
+        );
 
       salesReturns
         .filter((sr) => sr.status !== 'cancelled' && custSaleMap.has(sr.salesId))

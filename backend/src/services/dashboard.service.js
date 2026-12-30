@@ -111,7 +111,9 @@ async function getDashboardSummary(tenantId) {
   const purchaseIdsForAlloc = activePurchases.map((p) => p._id);
   const completedPaymentIds = payments.map((p) => p._id);
   const purchaseReturnIdsForAlloc = purchaseReturns.map((pr) => pr._id);
-  const [purchaseAllocations, completedPaymentAllocations, returnRefundAllocations] = await Promise.all([
+  const deliveredServiceJobs = serviceJobs.filter((j) => j.status === 'delivered');
+  const deliveredServiceJobIds = deliveredServiceJobs.map((j) => j._id);
+  const [purchaseAllocations, completedPaymentAllocations, returnRefundAllocations, serviceJobAllocations] = await Promise.all([
     purchaseIdsForAlloc.length > 0
       ? PaymentAllocation.find({ invoiceType: 'Purchase', invoiceId: { $in: purchaseIdsForAlloc } }).lean()
       : [],
@@ -120,6 +122,9 @@ async function getDashboardSummary(tenantId) {
       : [],
     purchaseReturnIdsForAlloc.length > 0
       ? PaymentAllocation.find({ invoiceType: 'PurchaseReturn', invoiceId: { $in: purchaseReturnIdsForAlloc } }).lean()
+      : [],
+    deliveredServiceJobIds.length > 0
+      ? PaymentAllocation.find({ invoiceType: 'ServiceJob', invoiceId: { $in: deliveredServiceJobIds } }).lean()
       : []
   ]);
 
@@ -162,9 +167,29 @@ async function getDashboardSummary(tenantId) {
     totalCOGS = round2(totalCOGS - (Number(prod?.purchasePrice) || 0) * sri.quantity);
   }
 
-  const netSales = round2(totalRevenue - salesReturnTotal);
-  const netSalesExclGst = round2(netSales - outputGst);
-  const grossProfit = round2(netSalesExclGst - totalCOGS);
+  let serviceRevenue = 0;
+  let serviceCost = 0;
+  let deliveredServicesCount = 0;
+  for (const job of deliveredServiceJobs) {
+    const rev = round2(Number(job.finalCost) || 0);
+    const cost = round2(Number(job.partsCost) || 0);
+    serviceRevenue = round2(serviceRevenue + rev);
+    serviceCost = round2(serviceCost + cost);
+    if (rev > 0) {
+      deliveredServicesCount += 1;
+      const doneDate = job.completedAt || job.updatedAt || job.createdAt;
+      const doneDateStr = doneDate ? new Date(doneDate).toISOString().slice(0, 10) : '';
+      if (doneDateStr === todayStr) {
+        todaySales = round2(todaySales + rev);
+      }
+    }
+  }
+  const serviceProfit = round2(serviceRevenue - serviceCost);
+
+  const productNetSales = round2(totalRevenue - salesReturnTotal);
+  const netSales = round2(productNetSales + serviceRevenue);
+  const netSalesExclGst = round2(productNetSales - outputGst);
+  const grossProfit = round2((netSalesExclGst - totalCOGS) + serviceProfit);
 
   let totalPurchases = 0;
   let inputGst = 0;
@@ -212,6 +237,12 @@ async function getDashboardSummary(tenantId) {
     }
   }
 
+  const paidByServiceJobId = new Map();
+  for (const alloc of serviceJobAllocations) {
+    const key = String(alloc.invoiceId);
+    paidByServiceJobId.set(key, round2((paidByServiceJobId.get(key) || 0) + (Number(alloc.allocatedAmount) || 0)));
+  }
+
   const salesDueByCustomerId = new Map();
   for (const s of activeSales) {
     const retAmt = salesReturnedBySaleId.get(String(s._id)) || 0;
@@ -219,6 +250,16 @@ async function getDashboardSummary(tenantId) {
     const remaining = Math.max(0, round2(netDue - (Number(s.paidAmount) || 0)));
     const custKey = String(s.customerId);
     salesDueByCustomerId.set(custKey, round2((salesDueByCustomerId.get(custKey) || 0) + remaining));
+  }
+  for (const job of deliveredServiceJobs) {
+    const charge = round2(Number(job.finalCost) || 0);
+    if (charge <= 0) continue;
+    const paid = paidByServiceJobId.get(String(job._id)) || 0;
+    const remaining = Math.max(0, round2(charge - paid));
+    if (remaining > 0) {
+      const custKey = String(job.customerId?._id || job.customerId);
+      salesDueByCustomerId.set(custKey, round2((salesDueByCustomerId.get(custKey) || 0) + remaining));
+    }
   }
   let totalReceivables = 0;
   for (const c of customers) {
@@ -312,6 +353,11 @@ async function getDashboardSummary(tenantId) {
   };
 
   activeSales.forEach((s) => addMonth(s.invoiceDate, 'sales', s.grandTotal));
+  deliveredServiceJobs.forEach((j) => {
+    if (Number(j.finalCost) > 0) {
+      addMonth(j.completedAt || j.updatedAt || j.createdAt, 'sales', Number(j.finalCost));
+    }
+  });
   activePurchases.forEach((p) => addMonth(p.purchaseDate, 'purchases', p.grandTotal));
   expenses.forEach((e) => addMonth(e.expenseDate, 'expenses', e.amount));
 
@@ -323,6 +369,9 @@ async function getDashboardSummary(tenantId) {
     const prod = productMap.get(String(si.productId));
     const categoryName = (prod && categoryMap.get(String(prod.categoryId))) || 'Other';
     catRev.set(categoryName, round2((catRev.get(categoryName) || 0) + si.totalAmount));
+  }
+  if (serviceRevenue > 0) {
+    catRev.set('Mobile Repairs & Service', round2((catRev.get('Mobile Repairs & Service') || 0) + serviceRevenue));
   }
   const categorySplit = Array.from(catRev.entries())
     .map(([name, value]) => ({ name, value }))
@@ -404,6 +453,10 @@ async function getDashboardSummary(tenantId) {
       netSales,
       totalRevenue,
       salesReturnTotal,
+      serviceRevenue,
+      serviceCost,
+      serviceProfit,
+      deliveredServicesCount,
       netPurchases,
       grossProfit,
       totalExpenses,

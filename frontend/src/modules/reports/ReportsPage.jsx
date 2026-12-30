@@ -136,6 +136,9 @@ export function ReportsPage() {
   const metrics = dashboard?.metrics || {
     totalRevenue: 0,
     salesReturnTotal: 0,
+    serviceRevenue: 0,
+    serviceCost: 0,
+    serviceProfit: 0,
     netSales: 0,
     outputGst: 0,
     inputGst: 0,
@@ -593,13 +596,33 @@ export function ReportsPage() {
               <span className="text-slate-700 shrink-0">- {formatINR(metrics.outputGst)}</span>
             </div>
             <div className="px-5 py-3.5 flex justify-between gap-4 bg-slate-50/70 font-semibold">
-              <span className="text-slate-900">Net Sales Revenue (Excl. GST)</span>
-              <span className="text-slate-900 shrink-0">{formatINR(round2(metrics.netSales - metrics.outputGst))}</span>
+              <span className="text-slate-900">Net Product Sales Revenue (Excl. GST)</span>
+              <span className="text-slate-900 shrink-0">
+                {formatINR(round2((metrics.netSales || 0) - (metrics.serviceRevenue || 0) - (metrics.outputGst || 0)))}
+              </span>
             </div>
             <div className="px-5 py-3.5 flex justify-between gap-4">
               <span className="text-slate-700">Estimated Cost of Goods Sold (COGS)</span>
-              <span className="text-slate-700 shrink-0">- {formatINR(round2(metrics.netSales - metrics.outputGst - metrics.grossProfit))}</span>
+              <span className="text-slate-700 shrink-0">
+                - {formatINR(round2((metrics.netSales || 0) - (metrics.serviceRevenue || 0) - (metrics.outputGst || 0) + (metrics.serviceProfit || 0) - (metrics.grossProfit || 0)))}
+              </span>
             </div>
+            {((metrics.serviceRevenue || 0) > 0 || (metrics.serviceCost || 0) > 0) && (
+              <>
+                <div className="px-5 py-3.5 flex justify-between gap-4">
+                  <span className="text-slate-700">Mobile Repair &amp; Service Revenue (Delivered)</span>
+                  <span className="font-medium text-emerald-700 shrink-0">+ {formatINR(metrics.serviceRevenue || 0)}</span>
+                </div>
+                <div className="px-5 py-3.5 flex justify-between gap-4">
+                  <span className="text-slate-700">Less: Repair Parts / Shop Cost</span>
+                  <span className="text-slate-700 shrink-0">- {formatINR(metrics.serviceCost || 0)}</span>
+                </div>
+                <div className="px-5 py-3.5 flex justify-between gap-4 bg-emerald-50/50 font-semibold text-emerald-800">
+                  <span>Net Repair &amp; Service Profit</span>
+                  <span className="shrink-0">{formatINR(metrics.serviceProfit || 0)}</span>
+                </div>
+              </>
+            )}
             <div className="px-5 py-3.5 flex justify-between gap-4 bg-blue-50/50 font-semibold text-[#2563EB]">
               <span>Gross Profit</span>
               <span className="shrink-0">{formatINR(metrics.grossProfit)}</span>

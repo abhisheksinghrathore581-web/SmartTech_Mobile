@@ -5,6 +5,7 @@ const Supplier = require('../models/supplier.model');
 const Sales = require('../models/sales.model');
 const Purchase = require('../models/purchase.model');
 const PurchaseReturn = require('../models/purchaseReturn.model');
+const ServiceJob = require('../models/serviceJob.model');
 const { runInTransaction } = require('../config/database.config');
 const { ApiError } = require('../utils/apiResponse.util');
 const { findTenantRecord, assertValidObjectId } = require('../utils/referenceValidator.util');
@@ -66,8 +67,22 @@ async function validateAllocationTarget(tenantId, paymentMeta, allocationData, s
     if (String(parentPurchase.supplierId) !== String(paymentMeta.partyId)) {
       throw new ApiError(400, 'Debit Note supplier does not match the payment party.');
     }
+  } else if (invoiceType === 'ServiceJob') {
+    if (paymentMeta.partyType !== 'Customer' || paymentMeta.paymentType !== 'receipt') {
+      throw new ApiError(400, 'Service jobs can only be allocated from Customer receipts.');
+    }
+    invoice = await findTenantRecord(ServiceJob, invoiceId, tenantId, {
+      label: 'ServiceJob',
+      session
+    });
+    if (String(invoice.customerId) !== String(paymentMeta.partyId)) {
+      throw new ApiError(400, 'Service job customer does not match the payment party.');
+    }
+    if (invoice.status !== 'delivered') {
+      throw new ApiError(400, 'Payments can only be allocated to delivered service jobs.');
+    }
   } else {
-    throw new ApiError(400, 'invoiceType must be Sales, Purchase, or PurchaseReturn.');
+    throw new ApiError(400, 'invoiceType must be Sales, Purchase, PurchaseReturn, or ServiceJob.');
   }
 
   if (invoice.status === 'cancelled') {
@@ -120,6 +135,9 @@ async function validateAllocationTarget(tenantId, paymentMeta, allocationData, s
     const poOverpaidRemaining = Math.max(0, Number((poPaidTotal - poNetPayable - poRefundedTotal).toFixed(2)));
     const returnRemaining = Math.max(0, Number((invoice.grandTotal - invoiceAllocatedTotal).toFixed(2)));
     invoiceRemaining = Math.min(returnRemaining, poOverpaidRemaining);
+  }
+  if (invoiceType === 'ServiceJob') {
+    invoiceRemaining = Math.max(0, Number(((Number(invoice.finalCost) || 0) - invoiceAllocatedTotal).toFixed(2)));
   }
 
   if (allocatedAmount > invoiceRemaining) {
@@ -290,6 +308,13 @@ async function deletePaymentAllocation(tenantId, userId, allocationId) {
       sale.balanceAmount = Math.max(0, Number((sale.grandTotal - sale.paidAmount).toFixed(2)));
       sale.paymentStatus = resolvePaymentStatus(sale.grandTotal, sale.paidAmount);
       await sale.save({ session });
+    } else if (allocation.invoiceType === 'ServiceJob') {
+      const job = await ServiceJob.findOne({ _id: allocation.invoiceId, tenantId }).session(session || null);
+      if (job && String(job.paymentId) === String(payment._id)) {
+        job.paymentId = null;
+        job.paymentMode = '';
+        await job.save({ session });
+      }
     }
 
     await allocation.deleteOne({ session });
@@ -329,6 +354,13 @@ async function cancelPayment(tenantId, userId, paymentId) {
         sale.balanceAmount = Math.max(0, Number((sale.grandTotal - sale.paidAmount).toFixed(2)));
         sale.paymentStatus = resolvePaymentStatus(sale.grandTotal, sale.paidAmount);
         await sale.save({ session });
+      } else if (allocation.invoiceType === 'ServiceJob') {
+        const job = await ServiceJob.findOne({ _id: allocation.invoiceId, tenantId }).session(session || null);
+        if (job && String(job.paymentId) === String(payment._id)) {
+          job.paymentId = null;
+          job.paymentMode = '';
+          await job.save({ session });
+        }
       }
       await allocation.deleteOne({ session });
     }
@@ -371,7 +403,7 @@ async function listPayments(tenantId, query = {}) {
   const paymentIds = items.map((p) => p._id);
   const allocations = paymentIds.length > 0
     ? await PaymentAllocation.find({ paymentId: { $in: paymentIds } })
-        .populate('invoiceId', 'invoiceNumber purchaseNumber returnNumber')
+        .populate('invoiceId', 'invoiceNumber purchaseNumber returnNumber jobNumber')
         .lean()
     : [];
 
@@ -379,7 +411,7 @@ async function listPayments(tenantId, query = {}) {
   for (const alloc of allocations) {
     const key = String(alloc.paymentId);
     if (!allocsByPaymentId.has(key)) allocsByPaymentId.set(key, []);
-    const docNum = alloc.invoiceId?.invoiceNumber || alloc.invoiceId?.purchaseNumber || alloc.invoiceId?.returnNumber || '';
+    const docNum = alloc.invoiceId?.invoiceNumber || alloc.invoiceId?.purchaseNumber || alloc.invoiceId?.returnNumber || alloc.invoiceId?.jobNumber || '';
     allocsByPaymentId.get(key).push({
       _id: alloc._id,
       invoiceType: alloc.invoiceType,

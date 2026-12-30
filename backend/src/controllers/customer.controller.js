@@ -24,7 +24,7 @@ const listCustomers = asyncHandler(async (req, res) => {
   ]);
 
   const customerIds = items.map((c) => c._id);
-  const [activeSales, completedReceipts] = customerIds.length > 0
+  const [activeSales, completedReceipts, deliveredServiceJobs] = customerIds.length > 0
     ? await Promise.all([
         Sales.find({
           tenantId: req.tenantId,
@@ -37,13 +37,20 @@ const listCustomers = asyncHandler(async (req, res) => {
           partyId: { $in: customerIds },
           paymentType: 'receipt',
           status: 'completed'
+        }).lean(),
+        ServiceJob.find({
+          tenantId: req.tenantId,
+          customerId: { $in: customerIds },
+          status: 'delivered',
+          finalCost: { $gt: 0 }
         }).lean()
       ])
-    : [[], []];
+    : [[], [], []];
 
   const activeSaleIds = activeSales.map((s) => s._id);
   const receiptIds = completedReceipts.map((p) => p._id);
-  const [salesReturns, receiptAllocations] = await Promise.all([
+  const deliveredJobIds = deliveredServiceJobs.map((j) => j._id);
+  const [salesReturns, receiptAllocations, serviceJobAllocations] = await Promise.all([
     activeSaleIds.length > 0
       ? SalesReturn.find({
           tenantId: req.tenantId,
@@ -53,6 +60,9 @@ const listCustomers = asyncHandler(async (req, res) => {
       : [],
     receiptIds.length > 0
       ? PaymentAllocation.find({ paymentId: { $in: receiptIds } }).lean()
+      : [],
+    deliveredJobIds.length > 0
+      ? PaymentAllocation.find({ invoiceType: 'ServiceJob', invoiceId: { $in: deliveredJobIds } }).lean()
       : []
   ]);
 
@@ -60,6 +70,12 @@ const listCustomers = asyncHandler(async (req, res) => {
   for (const sr of salesReturns) {
     const key = String(sr.salesId);
     returnedBySaleId.set(key, round2((returnedBySaleId.get(key) || 0) + sr.grandTotal));
+  }
+
+  const paidByServiceJobId = new Map();
+  for (const alloc of serviceJobAllocations) {
+    const key = String(alloc.invoiceId);
+    paidByServiceJobId.set(key, round2((paidByServiceJobId.get(key) || 0) + (Number(alloc.allocatedAmount) || 0)));
   }
 
   const allocatedByPaymentId = new Map();
@@ -87,6 +103,14 @@ const listCustomers = asyncHandler(async (req, res) => {
     const remaining = Math.max(0, round2(netDue - (Number(s.paidAmount) || 0)));
     const custKey = String(s.customerId);
     dueByCustomerId.set(custKey, round2((dueByCustomerId.get(custKey) || 0) + remaining));
+  }
+  for (const job of deliveredServiceJobs) {
+    const paid = paidByServiceJobId.get(String(job._id)) || 0;
+    const remaining = Math.max(0, round2((Number(job.finalCost) || 0) - paid));
+    if (remaining > 0) {
+      const custKey = String(job.customerId);
+      dueByCustomerId.set(custKey, round2((dueByCustomerId.get(custKey) || 0) + remaining));
+    }
   }
 
   const enrichedItems = items.map((customer) => {

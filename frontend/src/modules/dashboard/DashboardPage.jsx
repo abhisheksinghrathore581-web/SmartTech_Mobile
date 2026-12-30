@@ -35,6 +35,10 @@ const EMPTY_METRICS = {
   netSales: 0,
   totalRevenue: 0,
   salesReturnTotal: 0,
+  serviceRevenue: 0,
+  serviceCost: 0,
+  serviceProfit: 0,
+  deliveredServicesCount: 0,
   netPurchases: 0,
   grossProfit: 0,
   totalExpenses: 0,
@@ -157,7 +161,11 @@ export function DashboardPage() {
           <StatCard
             label="Net Sales (FY 26-27)"
             value={formatINR(metrics.netSales)}
-            subtext={`${metrics.confirmedSalesCount} confirmed · ${metrics.draftSalesCount} draft`}
+            subtext={
+              (metrics.serviceRevenue || 0) > 0
+                ? `${metrics.confirmedSalesCount} invoices · Repair: ${formatINR(metrics.serviceRevenue)}`
+                : `${metrics.confirmedSalesCount} confirmed · ${metrics.draftSalesCount} draft`
+            }
             icon={TrendingUp}
             tone="primary"
             loading={isInitialLoading}
@@ -196,7 +204,11 @@ export function DashboardPage() {
           <StatCard
             label="Estimated Net Profit"
             value={formatINR(metrics.netProfit)}
-            subtext={`Gross: ${formatINR(metrics.grossProfit)} · Exp: ${formatINR(metrics.totalExpenses)}`}
+            subtext={
+              (metrics.serviceRevenue || 0) > 0 || (metrics.serviceCost || 0) > 0
+                ? `Gross: ${formatINR(metrics.grossProfit)} · Repair: ${formatINR(metrics.serviceProfit)} · Exp: ${formatINR(metrics.totalExpenses)}`
+                : `Gross: ${formatINR(metrics.grossProfit)} · Exp: ${formatINR(metrics.totalExpenses)}`
+            }
             icon={CircleDollarSign}
             tone={metrics.netProfit >= 0 ? 'success' : 'danger'}
             loading={isInitialLoading}
@@ -346,7 +358,8 @@ export function DashboardPage() {
               </div>
             ) : (
               metrics.categorySplit.map((cat) => {
-                const pct = metrics.totalRevenue > 0 ? Math.round((cat.value / metrics.totalRevenue) * 100) : 0;
+                const catBase = (metrics.totalRevenue || 0) + (metrics.serviceRevenue || 0);
+                const pct = catBase > 0 ? Math.round((cat.value / catBase) * 100) : 0;
                 return (
                   <div key={cat.name}>
                     <div className="flex items-center justify-between text-[13px] mb-1.5">

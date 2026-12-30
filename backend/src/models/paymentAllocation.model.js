@@ -11,8 +11,8 @@ const paymentAllocationSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Invoice type is required'],
       enum: {
-        values: ['Sales', 'Purchase', 'PurchaseReturn'],
-        message: 'Invoice type must be Sales, Purchase, or PurchaseReturn'
+        values: ['Sales', 'Purchase', 'PurchaseReturn', 'ServiceJob'],
+        message: 'Invoice type must be Sales, Purchase, PurchaseReturn, or ServiceJob'
       }
     },
     invoiceId: {
