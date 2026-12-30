@@ -1209,7 +1209,7 @@ export function SalesPage() {
                 </div>
               ),
             },
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.invoiceDate) },
+            { key: 'date', label: 'Date', cellClassName: 'md:whitespace-nowrap', render: (r) => formatDate(r.invoiceDate) },
             {
               key: 'grandTotal',
               label: 'Total',
@@ -1766,7 +1766,7 @@ export function SalesPage() {
             { key: 'returnNumber', label: 'Credit Note', cellClassName: 'font-mono text-[12.5px] font-medium text-slate-900' },
             { key: 'invoiceNumber', label: 'Original Invoice', cellClassName: 'font-mono text-[12.5px] text-[#2563EB]' },
             { key: 'customerName', label: 'Customer' },
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.returnDate) },
+            { key: 'date', label: 'Date', cellClassName: 'md:whitespace-nowrap', render: (r) => formatDate(r.returnDate) },
             { key: 'reason', label: 'Reason' },
             { key: 'status', label: 'Status', render: (r) => <StatusText status={r.status} /> },
             {

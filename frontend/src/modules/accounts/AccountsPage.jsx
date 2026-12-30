@@ -967,8 +967,8 @@ export function AccountsPage() {
               label: 'Receipt / Voucher',
               render: (r) => (
                 <div>
-                  <div className="font-mono text-[12px] font-medium text-slate-900">{r.paymentNumber}</div>
-                  <div className="text-[11px] text-slate-500">{formatDate(r.paymentDate)}</div>
+                  <div className="font-mono text-[12px] font-medium text-slate-900 md:whitespace-nowrap">{r.paymentNumber}</div>
+                  <div className="text-[11px] text-slate-500 md:whitespace-nowrap">{formatDate(r.paymentDate)}</div>
                 </div>
               ),
             },
@@ -1019,7 +1019,7 @@ export function AccountsPage() {
             },
           ]}
           columns={[
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.expenseDate) },
+            { key: 'date', label: 'Date', cellClassName: 'md:whitespace-nowrap', render: (r) => formatDate(r.expenseDate) },
             { key: 'category', label: 'Category', render: (r) => <span className="font-medium text-slate-900">{r.category}</span> },
             { key: 'description', label: 'Description' },
             { key: 'paidTo', label: 'Paid To', render: (r) => r.paidTo || '-' },

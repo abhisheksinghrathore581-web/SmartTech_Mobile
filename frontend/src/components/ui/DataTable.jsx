@@ -86,7 +86,7 @@ export function DataTable({
       {/* Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 px-4 py-3.5 border-b border-slate-200 bg-white">
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 flex-1 min-w-0">
-          <div className="relative flex-1 min-w-[200px] sm:max-w-xs">
+          <div className="relative flex-1 min-w-[200px] sm:max-w-sm lg:max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -204,7 +204,7 @@ export function DataTable({
                   {columns.map((col) => (
                     <th
                       key={col.key}
-                      className={`px-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap select-none ${
+                      className={`px-3 first:pl-4 last:pr-4 py-3 text-[12px] font-semibold text-slate-600 whitespace-nowrap select-none ${
                         col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
                       } ${col.className || ''}`}
                     >
@@ -244,7 +244,7 @@ export function DataTable({
                     {columns.map((col) => (
                       <td
                         key={col.key}
-                        className={`px-4 py-3 text-[13.5px] text-slate-700 align-middle ${
+                        className={`px-3 first:pl-4 last:pr-4 py-3 text-[13.5px] text-slate-700 align-middle ${
                           col.align === 'right' ? 'text-right tabular-nums whitespace-nowrap' : col.align === 'center' ? 'text-center' : 'text-left'
                         } ${col.cellClassName || ''}`}
                       >

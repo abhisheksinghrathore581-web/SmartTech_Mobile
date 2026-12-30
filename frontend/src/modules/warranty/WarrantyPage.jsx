@@ -68,6 +68,15 @@ async function fetchAllPages(resourceApi, baseParams = {}) {
   return rows;
 }
 
+function splitDeviceLabel(label) {
+  const raw = String(label || '').trim();
+  const match = raw.match(/^(.+?)\s*\(([^)]+)\)$/);
+  if (match) {
+    return { modelName: match[1].trim(), variant: match[2].trim() };
+  }
+  return { modelName: raw || 'General Device Service', variant: '' };
+}
+
 function normalizeServiceJob(j) {
   const prod = j.imeiId?.purchaseItemId?.productId;
   const fallbackName = prod
@@ -514,7 +523,7 @@ export function WarrantyPage() {
       <DataTable
         data={jobs}
         loading={loading}
-        searchPlaceholder="Search job number, customer, IMEI, issue..."
+        searchPlaceholder="Search job #, customer, IMEI, issue..."
         searchKeys={['jobNumber', 'customerName', 'customerPhone', 'productName', 'imeiNumber', 'issue', 'assignedToName']}
         emptyTitle={loading ? 'Loading service jobs...' : 'No service job cards yet'}
         emptyDescription={
@@ -538,46 +547,62 @@ export function WarrantyPage() {
           {
             key: 'jobNumber',
             label: 'Job Card',
+            cellClassName: 'md:whitespace-nowrap',
             render: (r) => (
               <div>
-                <div className="font-mono text-[12.5px] font-semibold text-[#2563EB]">{r.jobNumber}</div>
-                <div className="text-[11px] text-slate-500">{formatDate(r.createdAt)}</div>
+                <div className="font-mono text-[12.5px] font-semibold text-[#2563EB] md:whitespace-nowrap">{r.jobNumber}</div>
+                <div className="text-[11px] text-slate-500 md:whitespace-nowrap">{formatDate(r.createdAt)}</div>
               </div>
             ),
           },
           {
             key: 'customerName',
             label: 'Customer',
+            cellClassName: 'md:whitespace-nowrap',
             render: (r) => (
               <div>
-                <div className="font-medium text-slate-900">{r.customerName}</div>
-                <div className="text-[11px] font-mono text-slate-500">{r.customerPhone || '-'}</div>
+                <div className="font-medium text-slate-900 md:whitespace-nowrap">{r.customerName}</div>
+                <div className="text-[11px] font-mono text-slate-500 md:whitespace-nowrap">{r.customerPhone || '-'}</div>
               </div>
             ),
           },
           {
             key: 'productName',
             label: 'Device & IMEI',
-            render: (r) => (
-              <div>
-                <div className="text-slate-900 truncate max-w-[200px]">{r.productName}</div>
-                {r.imeiNumber && <div className="text-[11px] font-mono text-slate-500">{r.imeiNumber}</div>}
-              </div>
-            ),
+            render: (r) => {
+              const { modelName, variant } = splitDeviceLabel(r.productName);
+              return (
+                <div>
+                  <div className="font-medium text-slate-900 md:whitespace-nowrap">{modelName}</div>
+                  {(variant || r.imeiNumber) && (
+                    <div className="text-[11px] text-slate-500 mt-0.5 md:whitespace-nowrap">
+                      {variant && <span>{variant}</span>}
+                      {variant && r.imeiNumber && <span className="mx-1" aria-hidden="true">·</span>}
+                      {r.imeiNumber && <span className="font-mono">{r.imeiNumber}</span>}
+                    </div>
+                  )}
+                </div>
+              );
+            },
           },
           {
             key: 'warrantyType',
             label: 'Type',
-            render: (r) => WARRANTY_TYPE_LABELS[r.warrantyType] || r.warrantyType,
+            cellClassName: 'md:whitespace-nowrap',
+            render: (r) => (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11.5px] font-medium bg-slate-100 text-slate-700 whitespace-nowrap">
+                {WARRANTY_TYPE_LABELS[r.warrantyType] || r.warrantyType}
+              </span>
+            ),
           },
           {
             key: 'issue',
             label: 'Issue',
             render: (r) => (
-              <div>
-                <div className="text-[12.5px] text-slate-600 line-clamp-2 max-w-[220px]">{r.issue}</div>
+              <div className="max-w-[240px]">
+                <div className="text-[13px] text-slate-700 leading-snug">{r.issue}</div>
                 {r.assignedToName && (
-                  <div className="text-[11px] text-slate-400">Tech: {r.assignedToName}</div>
+                  <div className="text-[11.5px] text-slate-500 mt-0.5 md:whitespace-nowrap">Tech: {r.assignedToName}</div>
                 )}
               </div>
             ),
@@ -585,11 +610,11 @@ export function WarrantyPage() {
           {
             key: 'estimatedCost',
             label: 'Est. / Final',
-            align: 'right',
+            cellClassName: 'md:whitespace-nowrap',
             render: (r) => (
-              <div className="tabular-nums text-[12.5px]">
+              <span className="tabular-nums text-[13px] font-medium text-slate-800 md:whitespace-nowrap">
                 {r.finalCost > 0 ? formatINR(r.finalCost) : r.estimatedCost > 0 ? `Est. ${formatINR(r.estimatedCost)}` : 'Free / Warranty'}
-              </div>
+              </span>
             ),
           },
           { key: 'status', label: 'Status', render: (r) => <StatusText status={r.status} /> },
@@ -604,7 +629,7 @@ export function WarrantyPage() {
                   <button
                     type="button"
                     onClick={() => openEditJob(r)}
-                    className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 cursor-pointer transition-colors"
+                    className="inline-flex items-center justify-center min-w-[32px] min-h-[32px] rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 cursor-pointer transition-colors"
                     title="Update job"
                   >
                     <Pencil className="w-4 h-4" />
@@ -614,10 +639,10 @@ export function WarrantyPage() {
                   <button
                     type="button"
                     onClick={() => handleDeleteJob(r)}
-                    className="p-1.5 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                    className="inline-flex items-center justify-center min-w-[32px] min-h-[32px] rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
                     title="Delete"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 )}
               </div>

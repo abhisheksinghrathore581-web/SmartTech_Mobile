@@ -1260,9 +1260,9 @@ export function PurchasesPage() {
               label: 'Purchase No.',
               render: (r) => (
                 <div>
-                  <div className="font-mono text-[12.5px] font-medium text-[#1D4ED8]">{r.purchaseNumber}</div>
+                  <div className="font-mono text-[12.5px] font-medium text-[#1D4ED8] md:whitespace-nowrap">{r.purchaseNumber}</div>
                   {r.supplierInvoiceNumber && (
-                    <div className="text-[11px] text-slate-500 font-mono">Bill: {r.supplierInvoiceNumber}</div>
+                    <div className="text-[11px] text-slate-500 font-mono md:whitespace-nowrap">Bill: {r.supplierInvoiceNumber}</div>
                   )}
                 </div>
               ),
@@ -1284,7 +1284,7 @@ export function PurchasesPage() {
                 );
               },
             },
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.purchaseDate) },
+            { key: 'date', label: 'Date', cellClassName: 'md:whitespace-nowrap', render: (r) => formatDate(r.purchaseDate) },
             {
               key: 'grandTotal',
               label: 'Total',
@@ -1411,7 +1411,7 @@ export function PurchasesPage() {
             { key: 'returnNumber', label: 'Debit Note', cellClassName: 'font-mono text-[12.5px] font-medium text-slate-900' },
             { key: 'purchaseNumber', label: 'Against PO', cellClassName: 'font-mono text-[12.5px] text-[#1D4ED8]' },
             { key: 'supplierName', label: 'Supplier' },
-            { key: 'date', label: 'Date', render: (r) => formatDate(r.returnDate) },
+            { key: 'date', label: 'Date', cellClassName: 'md:whitespace-nowrap', render: (r) => formatDate(r.returnDate) },
             { key: 'reason', label: 'Reason' },
             {
               key: 'grandTotal',
