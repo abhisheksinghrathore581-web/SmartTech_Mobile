@@ -10,6 +10,7 @@ import {
   RefreshCw,
   ShoppingBag,
   Wallet,
+  IndianRupee,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
@@ -125,7 +126,7 @@ function normalizeProduct(p) {
 }
 
 export function PurchasesPage() {
-  const { state: erpState, moduleSubIntent, clearIntent, can, requestConfirm, notify } = useERP();
+  const { state: erpState, currentUser, moduleSubIntent, clearIntent, can, requestConfirm, notify } = useERP();
 
   const [tab, setTab] = useState('bills');
   const [purchases, setPurchases] = useState([]);
@@ -151,6 +152,20 @@ export function PurchasesPage() {
     reason: '',
     selectedImeis: {},
     qtyMap: {},
+  });
+
+  const [payModalOpen, setPayModalOpen] = useState(false);
+  const [payError, setPayError] = useState('');
+  const [paySaving, setPaySaving] = useState(false);
+  const [payForm, setPayForm] = useState({
+    paymentNumber: '',
+    supplierId: '',
+    purchaseId: '',
+    date: todayISO(),
+    amount: '',
+    paymentMode: 'bank_transfer',
+    reference: '',
+    notes: '',
   });
 
   const [form, setForm] = useState({
@@ -229,7 +244,8 @@ export function PurchasesPage() {
     const paid = round2(confirmed.reduce((acc, p) => acc + p.paidAmount, 0));
     const due = round2(confirmed.reduce((acc, p) => acc + p.balanceAmount, 0));
     const drafts = purchases.filter((p) => p.status === 'draft').length;
-    return { count: confirmed.length, total, paid, due, drafts };
+    const unpaidBills = confirmed.filter((p) => p.balanceAmount > 0).length;
+    return { count: confirmed.length, total, paid, due, drafts, unpaidBills };
   }, [purchases]);
 
   const openViewDetail = async (row) => {
@@ -575,6 +591,150 @@ export function PurchasesPage() {
     }
   };
 
+  const canPaySupplier = useMemo(() => {
+    if (!currentUser) return false;
+    if (currentUser.role === 'Super Admin' || currentUser.isPlatformSuperAdmin) return true;
+    if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
+      return currentUser.permissions.includes('payment:create');
+    }
+    return can('accounts', 'create');
+  }, [currentUser, can]);
+
+  const openPayModal = useCallback(
+    async (po = null) => {
+      setPayError('');
+      let generatedVoucher = `PAY-${Date.now().toString().slice(-6)}`;
+      const canReadPayments =
+        currentUser?.isPlatformSuperAdmin ||
+        !currentUser?.backendAuthenticated ||
+        Boolean(currentUser?.permissions?.includes('payment:read'));
+
+      if (canReadPayments) {
+        try {
+          const existingPayments = await fetchAllPages(api.payments, { paymentType: 'payment' });
+          const nextNum = nextDocNumber('PAY/26-27/', existingPayments, 'paymentNumber');
+          const usedNumbers = new Set(existingPayments.map((p) => String(p.paymentNumber || '').toUpperCase()));
+          if (!usedNumbers.has(nextNum.toUpperCase())) {
+            generatedVoucher = nextNum;
+          }
+        } catch {
+          // keep timestamp voucher fallback
+        }
+      }
+
+      const fallbackPo =
+        po ||
+        purchases.find(
+          (p) => ['received', 'partially_returned'].includes(p.status) && p.balanceAmount > 0
+        ) ||
+        null;
+
+      const resolvedSupplierId =
+        fallbackPo?.supplierId || suppliers[0]?.id || '';
+      const initialAmount =
+        fallbackPo && fallbackPo.balanceAmount > 0
+          ? String(round2(fallbackPo.balanceAmount))
+          : '';
+
+      setPayForm({
+        paymentNumber: generatedVoucher,
+        supplierId: resolvedSupplierId,
+        purchaseId: fallbackPo?.id || '',
+        date: todayISO(),
+        amount: initialAmount,
+        paymentMode: 'bank_transfer',
+        reference: fallbackPo?.purchaseNumber || '',
+        notes: fallbackPo?.purchaseNumber ? `Payment against ${fallbackPo.purchaseNumber}` : '',
+      });
+      setPayModalOpen(true);
+    },
+    [currentUser, purchases, suppliers]
+  );
+
+  const openPayablePurchasesForSupplier = useMemo(() => {
+    if (!payForm.supplierId) return [];
+    return purchases.filter(
+      (p) =>
+        p.supplierId === payForm.supplierId &&
+        ['received', 'partially_returned'].includes(p.status) &&
+        p.balanceAmount > 0
+    );
+  }, [purchases, payForm.supplierId]);
+
+  const selectedPayPo = useMemo(
+    () => openPayablePurchasesForSupplier.find((p) => p.id === payForm.purchaseId) || null,
+    [openPayablePurchasesForSupplier, payForm.purchaseId]
+  );
+
+  const handlePaySupplierSubmit = async (e) => {
+    e.preventDefault();
+    setPayError('');
+
+    const voucher = String(payForm.paymentNumber || '').trim().toUpperCase();
+    const amount = round2(Number(payForm.amount) || 0);
+
+    if (!payForm.supplierId) {
+      setPayError('Select a supplier.');
+      return;
+    }
+    if (!voucher) {
+      setPayError('Voucher / Payment number is required.');
+      return;
+    }
+    if (amount <= 0) {
+      setPayError('Enter a payment amount greater than zero.');
+      return;
+    }
+    if (selectedPayPo && amount > round2(selectedPayPo.balanceAmount)) {
+      setPayError(
+        `Payment amount cannot exceed remaining purchase balance (${formatINR(selectedPayPo.balanceAmount)}).`
+      );
+      return;
+    }
+
+    const allocations = [];
+    if (selectedPayPo) {
+      const allocMax = Math.max(0, round2(selectedPayPo.grandTotal - selectedPayPo.paidAmount));
+      const allocAmount = round2(Math.min(amount, selectedPayPo.balanceAmount, allocMax));
+      if (allocAmount > 0) {
+        allocations.push({
+          invoiceType: 'Purchase',
+          invoiceId: selectedPayPo.id,
+          allocatedAmount: allocAmount,
+        });
+      }
+    }
+
+    setPaySaving(true);
+    try {
+      await api.payments.create({
+        paymentType: 'payment',
+        partyType: 'Supplier',
+        partyId: payForm.supplierId,
+        paymentNumber: voucher,
+        paymentDate: payForm.date || todayISO(),
+        amount,
+        paymentMode: payForm.paymentMode || 'bank_transfer',
+        reference: String(payForm.reference || '').trim(),
+        notes: String(payForm.notes || '').trim(),
+        status: 'completed',
+        allocations,
+      });
+      notify(
+        selectedPayPo
+          ? `Recorded ${formatINR(amount)} payment for ${selectedPayPo.purchaseNumber}.`
+          : `Recorded ${formatINR(amount)} supplier payment.`,
+        'success'
+      );
+      setPayModalOpen(false);
+      await loadPurchaseData();
+    } catch (err) {
+      setPayError(extractApiError(err, 'Failed to record supplier payment.'));
+    } finally {
+      setPaySaving(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -597,6 +757,21 @@ export function PurchasesPage() {
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
+            {canPaySupplier && suppliers.length > 0 && (
+              <button
+                type="button"
+                onClick={() => openPayModal()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-[13px] font-semibold text-slate-800 bg-white border border-slate-300 hover:border-[#2563EB]/50 hover:text-[#1D4ED8] hover:bg-blue-50/40 rounded-lg shadow-2xs cursor-pointer transition-all"
+              >
+                <Wallet className="w-4 h-4 text-[#2563EB]" />
+                <span>Pay Supplier</span>
+                {summary.unpaidBills > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 tabular-nums">
+                    {summary.unpaidBills}
+                  </span>
+                )}
+              </button>
+            )}
             {can('purchases', 'create') && (
               <button
                 type="button"
@@ -751,11 +926,24 @@ export function PurchasesPage() {
               sortable: false,
               align: 'right',
               render: (r) => (
-                <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                <div className="inline-flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                  {['received', 'partially_returned'].includes(r.status) &&
+                    r.balanceAmount > 0 &&
+                    canPaySupplier && (
+                      <button
+                        type="button"
+                        onClick={() => openPayModal(r)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200/80 rounded-md cursor-pointer transition-colors"
+                        title="Record payment to supplier"
+                      >
+                        <IndianRupee className="w-3 h-3" />
+                        <span>Pay</span>
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={() => openViewDetail(r)}
-                    className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                    className="inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-md text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer transition-colors"
                     title="View details"
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -764,7 +952,7 @@ export function PurchasesPage() {
                     <button
                       type="button"
                       onClick={() => openEditDraft(r)}
-                      className="p-1.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer"
+                      className="inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-md text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 cursor-pointer transition-colors"
                       title="Edit draft"
                     >
                       <Pencil className="w-3.5 h-3.5" />
@@ -774,7 +962,7 @@ export function PurchasesPage() {
                     <button
                       type="button"
                       onClick={() => openReturnModal(r)}
-                      className="p-1.5 rounded text-slate-500 hover:text-amber-700 hover:bg-amber-50 cursor-pointer"
+                      className="inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-md text-slate-500 hover:text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors"
                       title="Create purchase return"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -784,7 +972,7 @@ export function PurchasesPage() {
                     <button
                       type="button"
                       onClick={() => handleCancelPurchase(r)}
-                      className="p-1.5 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                      className="inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-md text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
                       title="Cancel purchase"
                     >
                       <Ban className="w-3.5 h-3.5" />
@@ -1129,6 +1317,34 @@ export function PurchasesPage() {
         title={`Purchase Bill · ${detailPo?.purchaseNumber || ''}`}
         subtitle={detailPo ? `${detailPo.supplierName} · ${formatDate(detailPo.purchaseDate)}` : ''}
         size="lg"
+        footer={
+          detailPo &&
+          ['received', 'partially_returned'].includes(detailPo.status) &&
+          detailPo.balanceAmount > 0 &&
+          canPaySupplier ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setDetailPo(null)}
+                className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetPo = detailPo;
+                  setDetailPo(null);
+                  openPayModal(targetPo);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-2xs cursor-pointer transition-colors"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                Pay Supplier ({formatINR(detailPo.balanceAmount)})
+              </button>
+            </>
+          ) : null
+        }
       >
         {detailPo && (
           <div className="space-y-4">
@@ -1346,6 +1562,230 @@ export function PurchasesPage() {
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Pay Supplier Modal */}
+      <Modal
+        open={payModalOpen}
+        onClose={() => {
+          if (!paySaving) setPayModalOpen(false);
+        }}
+        title="Pay Supplier"
+        subtitle="Record a supplier payment and allocate it against an open purchase bill."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setPayModalOpen(false)}
+              disabled={paySaving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="purchase-pay-form"
+              disabled={paySaving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60 transition-colors"
+            >
+              <IndianRupee className="w-4 h-4" />
+              {paySaving ? 'Saving...' : 'Record Payment'}
+            </button>
+          </>
+        }
+      >
+        <form id="purchase-pay-form" onSubmit={handlePaySupplierSubmit} className="space-y-3.5">
+          {payError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {payError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Voucher No. *</label>
+              <input
+                type="text"
+                required
+                value={payForm.paymentNumber}
+                onChange={(e) => setPayForm({ ...payForm, paymentNumber: e.target.value.toUpperCase() })}
+                className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Date *</label>
+              <input
+                type="date"
+                required
+                value={payForm.date}
+                onChange={(e) => setPayForm({ ...payForm, date: e.target.value })}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Supplier *</label>
+              <Select
+                value={payForm.supplierId}
+                onChange={(e) => {
+                  const nextSupplierId = e.target.value;
+                  const firstOpenPo = purchases.find(
+                    (p) =>
+                      p.supplierId === nextSupplierId &&
+                      ['received', 'partially_returned'].includes(p.status) &&
+                      p.balanceAmount > 0
+                  );
+                  setPayForm((prev) => ({
+                    ...prev,
+                    supplierId: nextSupplierId,
+                    purchaseId: firstOpenPo?.id || '',
+                    amount: firstOpenPo ? String(round2(firstOpenPo.balanceAmount)) : '',
+                    reference: firstOpenPo?.purchaseNumber || '',
+                    notes: firstOpenPo ? `Payment against ${firstOpenPo.purchaseNumber}` : '',
+                  }));
+                }}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">-- Select Supplier --</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Against Purchase Bill</label>
+              <Select
+                value={payForm.purchaseId}
+                onChange={(e) => {
+                  const poId = e.target.value;
+                  const matchedPo = openPayablePurchasesForSupplier.find((p) => p.id === poId);
+                  setPayForm((prev) => ({
+                    ...prev,
+                    purchaseId: poId,
+                    amount: matchedPo ? String(round2(matchedPo.balanceAmount)) : prev.amount,
+                    reference: matchedPo ? matchedPo.purchaseNumber : '',
+                    notes: matchedPo ? `Payment against ${matchedPo.purchaseNumber}` : '',
+                  }));
+                }}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">On Account (Unallocated)</option>
+                {openPayablePurchasesForSupplier.map((po) => (
+                  <option key={po.id} value={po.id}>
+                    {po.purchaseNumber} — Due {formatINR(po.balanceAmount)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {selectedPayPo && (
+            <div className="grid grid-cols-3 gap-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3 text-[12px] tabular-nums">
+              <div>
+                <div className="text-slate-500">Bill Net Total</div>
+                <div className="font-semibold text-slate-900">
+                  {formatINR(Math.max(0, round2(selectedPayPo.grandTotal - selectedPayPo.returnedAmount)))}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Already Paid</div>
+                <div className="font-semibold text-emerald-700">{formatINR(selectedPayPo.paidAmount)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Balance Due</div>
+                <div className="font-semibold text-amber-700">{formatINR(selectedPayPo.balanceAmount)}</div>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-[12px] font-medium text-slate-700">Amount (₹) *</label>
+                {selectedPayPo && selectedPayPo.balanceAmount > 0 && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPayForm((prev) => ({ ...prev, amount: String(round2(selectedPayPo.balanceAmount / 2)) }))}
+                      className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer transition-colors"
+                    >
+                      50%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPayForm((prev) => ({ ...prev, amount: String(round2(selectedPayPo.balanceAmount)) }))}
+                      className="px-2 py-0.5 rounded text-[11px] font-medium bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border border-blue-200/70 cursor-pointer transition-colors"
+                    >
+                      Full Due
+                    </button>
+                  </div>
+                )}
+              </div>
+              <input
+                type="number"
+                required
+                min="0.01"
+                step="0.01"
+                max={selectedPayPo ? round2(selectedPayPo.balanceAmount) : undefined}
+                value={payForm.amount}
+                onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
+                placeholder="0.00"
+                className="w-full h-10 px-3 text-[14px] font-semibold border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1.5">Payment Mode *</label>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {PAYMENT_MODES.map((m) => {
+                  const active = payForm.paymentMode === m.value;
+                  return (
+                    <button
+                      key={m.value}
+                      type="button"
+                      onClick={() => setPayForm({ ...payForm, paymentMode: m.value })}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-[12px] font-medium border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Reference / UTR / Cheque No.</label>
+              <input
+                type="text"
+                value={payForm.reference}
+                onChange={(e) => setPayForm({ ...payForm, reference: e.target.value })}
+                placeholder="UTR / Txn ID / PO ref"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Notes</label>
+              <input
+                type="text"
+                value={payForm.notes}
+                onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })}
+                placeholder="Optional payment note"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+        </form>
       </Modal>
     </div>
   );
