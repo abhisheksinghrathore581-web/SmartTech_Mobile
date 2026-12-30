@@ -6,6 +6,7 @@ const PaymentAllocation = require('../models/paymentAllocation.model');
 const Supplier = require('../models/supplier.model');
 const Product = require('../models/product.model');
 const IMEI = require('../models/imei.model');
+const StockMovement = require('../models/stockMovement.model');
 const { runInTransaction } = require('../config/database.config');
 const { ApiError } = require('../utils/apiResponse.util');
 const { findTenantRecord } = require('../utils/referenceValidator.util');
@@ -16,6 +17,54 @@ const { recordAuditLog } = require('./auditLog.service');
 
 function round2(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
+}
+
+async function recordPurchaseInMovements({
+  tenantId,
+  userId,
+  purchase,
+  product,
+  quantity,
+  updatedStock,
+  registeredImeis,
+  session
+}) {
+  if (product.trackImei && registeredImeis.length > 0) {
+    let runningBalance = updatedStock - registeredImeis.length;
+    const movementDocs = registeredImeis.map((imeiDoc) => {
+      runningBalance += 1;
+      return {
+        tenantId,
+        productId: product._id,
+        imeiId: imeiDoc._id,
+        userId,
+        referenceType: 'Purchase',
+        referenceId: purchase._id,
+        movementType: 'purchase_in',
+        quantityIn: 1,
+        quantityOut: 0,
+        balanceAfter: runningBalance,
+        movementDate: purchase.purchaseDate || new Date()
+      };
+    });
+    await StockMovement.insertMany(movementDocs, { session });
+    return;
+  }
+
+  await recordStockMovement({
+    tenantId,
+    productId: product._id,
+    imeiId: null,
+    userId,
+    referenceType: 'Purchase',
+    referenceId: purchase._id,
+    movementType: 'purchase_in',
+    quantityIn: quantity,
+    quantityOut: 0,
+    balanceAfter: updatedStock,
+    movementDate: purchase.purchaseDate,
+    session
+  });
 }
 
 function computeLineAmounts(item) {
@@ -103,41 +152,16 @@ async function persistPurchaseItems({ tenantId, userId, purchase, preparedItems,
       entry.product.currentStock = updatedStock;
       await entry.product.save({ session });
 
-      if (entry.product.trackImei && registeredImeis.length > 0) {
-        let runningBalance = updatedStock - registeredImeis.length;
-        for (const imeiDoc of registeredImeis) {
-          runningBalance += 1;
-          await recordStockMovement({
-            tenantId,
-            productId: entry.product._id,
-            imeiId: imeiDoc._id,
-            userId,
-            referenceType: 'Purchase',
-            referenceId: purchase._id,
-            movementType: 'purchase_in',
-            quantityIn: 1,
-            quantityOut: 0,
-            balanceAfter: runningBalance,
-            movementDate: purchase.purchaseDate,
-            session
-          });
-        }
-      } else {
-        await recordStockMovement({
-          tenantId,
-          productId: entry.product._id,
-          imeiId: null,
-          userId,
-          referenceType: 'Purchase',
-          referenceId: purchase._id,
-          movementType: 'purchase_in',
-          quantityIn: entry.calc.quantity,
-          quantityOut: 0,
-          balanceAfter: updatedStock,
-          movementDate: purchase.purchaseDate,
-          session
-        });
-      }
+      await recordPurchaseInMovements({
+        tenantId,
+        userId,
+        purchase,
+        product: entry.product,
+        quantity: entry.calc.quantity,
+        updatedStock,
+        registeredImeis,
+        session
+      });
     }
 
     createdItems.push({
@@ -336,41 +360,16 @@ async function updatePurchase(tenantId, userId, purchaseId, data) {
           product.currentStock = updatedStock;
           await product.save({ session });
 
-          if (product.trackImei && registeredImeis.length > 0) {
-            let runningBalance = updatedStock - registeredImeis.length;
-            for (const imeiDoc of registeredImeis) {
-              runningBalance += 1;
-              await recordStockMovement({
-                tenantId,
-                productId: product._id,
-                imeiId: imeiDoc._id,
-                userId,
-                referenceType: 'Purchase',
-                referenceId: purchase._id,
-                movementType: 'purchase_in',
-                quantityIn: 1,
-                quantityOut: 0,
-                balanceAfter: runningBalance,
-                movementDate: purchase.purchaseDate,
-                session
-              });
-            }
-          } else {
-            await recordStockMovement({
-              tenantId,
-              productId: product._id,
-              imeiId: null,
-              userId,
-              referenceType: 'Purchase',
-              referenceId: purchase._id,
-              movementType: 'purchase_in',
-              quantityIn: item.quantity,
-              quantityOut: 0,
-              balanceAfter: updatedStock,
-              movementDate: purchase.purchaseDate,
-              session
-            });
-          }
+          await recordPurchaseInMovements({
+            tenantId,
+            userId,
+            purchase,
+            product,
+            quantity: item.quantity,
+            updatedStock,
+            registeredImeis,
+            session
+          });
           createdItems.push({ ...item.toObject(), imeis: registeredImeis });
         }
       } else {

@@ -11,6 +11,8 @@ import {
   ShoppingBag,
   Wallet,
   IndianRupee,
+  Upload,
+  Download,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
@@ -36,6 +38,80 @@ function extractApiError(err, fallback = 'Operation failed.') {
     return err.errors.map((e) => e.message).join(' ');
   }
   return err?.message || fallback;
+}
+
+function parseImeiImportText(rawText) {
+  const cleanText = String(rawText || '').replace(/^\uFEFF/, '');
+  const lines = cleanText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) {
+    return { validImeis: [], duplicatesRemoved: 0, invalidCount: 0 };
+  }
+
+  const splitRow = (line) =>
+    line
+      .split(/[,\t;]+/)
+      .map((cell) => cell.replace(/^["']+|["']+$/g, '').trim());
+
+  const firstCells = splitRow(lines[0]);
+  const headerColIdx = firstCells.findIndex((c) => /^imei([_\s-]?(no|num|number))?$/i.test(c));
+  const looksLikeHeaderRow =
+    headerColIdx !== -1 ||
+    firstCells.every((c) => c === '' || /[a-z]/i.test(c));
+
+  const startRow = looksLikeHeaderRow ? 1 : 0;
+  const seen = new Set();
+  const validImeis = [];
+  let duplicatesRemoved = 0;
+  let invalidCount = 0;
+
+  for (let r = startRow; r < lines.length; r += 1) {
+    const cells = splitRow(lines[r]);
+    if (headerColIdx !== -1) {
+      const candidate = (cells[headerColIdx] || '').replace(/\s+/g, '');
+      if (!candidate) continue;
+      if (isValidIMEI(candidate)) {
+        if (seen.has(candidate)) {
+          duplicatesRemoved += 1;
+        } else {
+          seen.add(candidate);
+          validImeis.push(candidate);
+        }
+      } else {
+        invalidCount += 1;
+      }
+      continue;
+    }
+
+    const tokens = lines[r]
+      .split(/[,\t;\s]+/)
+      .map((t) => t.replace(/^["']+|["']+$/g, '').trim())
+      .filter(Boolean);
+
+    let rowHadValid = false;
+    let rowHadDigitAttempt = false;
+    for (const token of tokens) {
+      if (isValidIMEI(token)) {
+        rowHadValid = true;
+        if (seen.has(token)) {
+          duplicatesRemoved += 1;
+        } else {
+          seen.add(token);
+          validImeis.push(token);
+        }
+      } else if (/^\d{6,20}$/.test(token)) {
+        rowHadDigitAttempt = true;
+      }
+    }
+    if (!rowHadValid && rowHadDigitAttempt) {
+      invalidCount += 1;
+    }
+  }
+
+  return { validImeis, duplicatesRemoved, invalidCount };
 }
 
 function nextDocNumber(prefix, list, field) {
@@ -352,6 +428,114 @@ export function PurchasesPage() {
       generateValidIMEI('35912804', baseSeed + k)
     );
     updateLine(idx, { imeis });
+  };
+
+  const handleImportImeisFile = async (idx, file) => {
+    if (!file) return;
+    const fileName = String(file.name || '').toLowerCase();
+    if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
+      notify('Save your Excel sheet as CSV (.csv) or text (.txt) first, then import it here.', 'error');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      if (text.startsWith('PK\x03\x04')) {
+        notify('Binary spreadsheets are not supported directly. Export as CSV (.csv) or TXT (.txt).', 'error');
+        return;
+      }
+
+      const { validImeis, duplicatesRemoved, invalidCount } = parseImeiImportText(text);
+      if (validImeis.length === 0) {
+        notify('No valid 15-digit numeric IMEIs found in the selected file.', 'error');
+        return;
+      }
+
+      const otherLineImeis = new Set();
+      form.items.forEach((it, i) => {
+        if (i !== idx && it.trackImei) {
+          for (const v of it.imeis || []) {
+            const trimmed = String(v || '').trim();
+            if (trimmed) otherLineImeis.add(trimmed);
+          }
+        }
+      });
+
+      const filteredImeis = validImeis.filter((imei) => !otherLineImeis.has(imei));
+      const crossLineDupes = validImeis.length - filteredImeis.length;
+      if (filteredImeis.length === 0) {
+        notify('All IMEIs in this file already exist on another line of this purchase bill.', 'error');
+        return;
+      }
+
+      const currentQty = Math.max(1, Number(form.items[idx]?.qty) || 1);
+      const nextQty = filteredImeis.length > currentQty ? filteredImeis.length : currentQty;
+      const paddedImeis = [...filteredImeis];
+      while (paddedImeis.length < nextQty) paddedImeis.push('');
+
+      setFormError('');
+      updateLine(idx, { qty: nextQty, imeis: paddedImeis });
+
+      const notes = [];
+      if (filteredImeis.length > currentQty) {
+        notes.push(`qty updated to ${nextQty}`);
+      } else if (filteredImeis.length < nextQty) {
+        notes.push(`${nextQty - filteredImeis.length} slot(s) still blank`);
+      }
+      if (duplicatesRemoved + crossLineDupes > 0) {
+        notes.push(`${duplicatesRemoved + crossLineDupes} duplicate(s) skipped`);
+      }
+      if (invalidCount > 0) {
+        notes.push(`${invalidCount} invalid row(s) ignored`);
+      }
+      notify(
+        `Imported ${filteredImeis.length} IMEI(s)${notes.length > 0 ? ` (${notes.join(', ')})` : ''}.`,
+        invalidCount > 0 || filteredImeis.length < nextQty ? 'info' : 'success'
+      );
+    } catch {
+      notify('Failed to read the selected IMEI file.', 'error');
+    }
+  };
+
+  const handleExportImeisCsv = (idx) => {
+    const line = form.items[idx];
+    if (!line) return;
+    const qtyTarget = Math.max(1, Number(line.qty) || 1);
+    const entered = (line.imeis || [])
+      .slice(0, qtyTarget)
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+
+    let exportImeis = entered;
+    let exportedSample = false;
+    if (exportImeis.length === 0) {
+      const baseSeed = Math.floor(100000 + Math.random() * 800000);
+      exportImeis = Array.from({ length: qtyTarget }, (_, k) =>
+        generateValidIMEI('35912804', baseSeed + k)
+      );
+      exportedSample = true;
+    }
+
+    const csvContent = ['IMEI', ...exportImeis].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const slug =
+      String(line.productName || 'product')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '') || 'product';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slug}-imeis-${exportImeis.length}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    notify(
+      exportedSample
+        ? `Exported ${exportImeis.length} sample IMEI(s) to CSV for testing.`
+        : `Exported ${exportImeis.length} entered IMEI(s) to CSV.`,
+      'success'
+    );
   };
 
   const selectedSupplier = suppliers.find((s) => s.id === form.supplierId);
@@ -1202,20 +1386,78 @@ export function PurchasesPage() {
                   </div>
 
                   {item.trackImei && (
-                    <div className="pt-2 border-t border-slate-200/80">
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-[11.5px] font-medium text-slate-600">
-                          Enter {item.qty} unique 15-digit IMEI number(s) (required to confirm; drafts omit IMEIs until confirmed):
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => fillDemoImeis(idx)}
-                          className="text-[11.5px] font-medium text-[#1D4ED8] hover:underline cursor-pointer"
-                        >
-                          Auto-fill valid demo IMEIs
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                      {(() => {
+                        const qtyTarget = Math.max(1, Number(item.qty) || 1);
+                        const filledValidCount = (item.imeis || [])
+                          .slice(0, qtyTarget)
+                          .filter((v) => isValidIMEI(v)).length;
+                        const hasAnyInput = (item.imeis || []).some((v) => String(v || '').trim() !== '');
+                        return (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11.5px] font-medium text-slate-600">
+                                15-digit IMEIs (required to confirm):
+                              </span>
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
+                                  filledValidCount === qtyTarget
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                }`}
+                              >
+                                {filledValidCount} / {qtyTarget} valid
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 border border-blue-200/80 cursor-pointer transition-colors">
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>Import CSV / TXT</span>
+                                <input
+                                  type="file"
+                                  accept=".csv,.txt,text/csv,text/plain"
+                                  className="hidden"
+                                  onChange={async (e) => {
+                                    const file = e.target.files?.[0];
+                                    e.target.value = '';
+                                    await handleImportImeisFile(idx, file);
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => handleExportImeisCsv(idx)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 cursor-pointer transition-colors"
+                                title="Export entered IMEIs or download sample CSV for current Qty"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Export CSV</span>
+                              </button>
+                              {hasAnyInput && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateLine(idx, { imeis: Array(qtyTarget).fill('') })}
+                                  className="px-2 py-1 rounded-md text-[11.5px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 cursor-pointer transition-colors"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => fillDemoImeis(idx)}
+                                className="text-[11.5px] font-medium text-slate-600 hover:text-[#1D4ED8] hover:underline cursor-pointer"
+                              >
+                                Demo IMEIs
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                      <div
+                        className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 ${
+                          (item.imeis || []).length > 9 ? 'max-h-[220px] overflow-y-auto erp-scrollbar pr-0.5' : ''
+                        }`}
+                      >
                         {(item.imeis || []).map((imeiVal, k) => (
                           <input
                             key={k}
