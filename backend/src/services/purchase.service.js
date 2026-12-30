@@ -175,7 +175,12 @@ async function persistPurchaseItems({ tenantId, userId, purchase, preparedItems,
 
 async function computePurchaseFinancialMaps(tenantId, purchaseIds) {
   if (!purchaseIds.length) {
-    return { returnedByPoId: new Map(), paidByPoId: new Map() };
+    return {
+      returnedByPoId: new Map(),
+      paidByPoId: new Map(),
+      refundedByPoId: new Map(),
+      refundedByReturnId: new Map()
+    };
   }
 
   const [purchaseReturns, purchaseAllocations] = await Promise.all([
@@ -191,9 +196,14 @@ async function computePurchaseFinancialMaps(tenantId, purchaseIds) {
   ]);
 
   const returnedByPoId = new Map();
+  const returnToPoId = new Map();
+  const purchaseReturnIds = [];
   for (const pr of purchaseReturns) {
-    const key = String(pr.purchaseId);
-    returnedByPoId.set(key, round2((returnedByPoId.get(key) || 0) + pr.grandTotal));
+    const poKey = String(pr.purchaseId);
+    const prKey = String(pr._id);
+    returnedByPoId.set(poKey, round2((returnedByPoId.get(poKey) || 0) + pr.grandTotal));
+    returnToPoId.set(prKey, poKey);
+    purchaseReturnIds.push(pr._id);
   }
 
   const paidByPoId = new Map();
@@ -202,18 +212,38 @@ async function computePurchaseFinancialMaps(tenantId, purchaseIds) {
     paidByPoId.set(key, round2((paidByPoId.get(key) || 0) + alloc.allocatedAmount));
   }
 
-  return { returnedByPoId, paidByPoId };
+  const returnRefundAllocations = purchaseReturnIds.length > 0
+    ? await PaymentAllocation.find({
+        invoiceType: 'PurchaseReturn',
+        invoiceId: { $in: purchaseReturnIds }
+      }).lean()
+    : [];
+
+  const refundedByReturnId = new Map();
+  const refundedByPoId = new Map();
+  for (const alloc of returnRefundAllocations) {
+    const prKey = String(alloc.invoiceId);
+    refundedByReturnId.set(prKey, round2((refundedByReturnId.get(prKey) || 0) + alloc.allocatedAmount));
+    const poKey = returnToPoId.get(prKey);
+    if (poKey) {
+      refundedByPoId.set(poKey, round2((refundedByPoId.get(poKey) || 0) + alloc.allocatedAmount));
+    }
+  }
+
+  return { returnedByPoId, paidByPoId, refundedByPoId, refundedByReturnId };
 }
 
-function attachPurchaseSummary(po, returnedAmount, paidAmount) {
+function attachPurchaseSummary(po, returnedAmount, paidAmount, refundedAmount = 0) {
   const isInactive = ['cancelled', 'draft'].includes(po.status);
   const netPayable = Math.max(0, round2((po.grandTotal || 0) - returnedAmount));
-  const balanceAmount = isInactive ? 0 : Math.max(0, round2(netPayable - paidAmount));
+  const netPaidAmount = Math.max(0, round2(paidAmount - refundedAmount));
+  const balanceAmount = isInactive ? 0 : Math.max(0, round2(netPayable - netPaidAmount));
+  const refundableAmount = isInactive ? 0 : Math.max(0, round2(paidAmount - netPayable - refundedAmount));
   let paymentStatus = 'unpaid';
   if (!isInactive) {
     if (balanceAmount <= 0) {
       paymentStatus = 'paid';
-    } else if (paidAmount > 0) {
+    } else if (netPaidAmount > 0) {
       paymentStatus = 'partial';
     }
   }
@@ -223,8 +253,10 @@ function attachPurchaseSummary(po, returnedAmount, paidAmount) {
     supplierName: po.supplierId?.name || '',
     supplierState: po.supplierId?.state || '',
     returnedAmount: round2(returnedAmount),
-    paidAmount: round2(paidAmount),
+    paidAmount: netPaidAmount,
+    refundedAmount: round2(refundedAmount),
     balanceAmount,
+    refundableAmount,
     paymentStatus
   };
 }
@@ -527,7 +559,7 @@ async function listPurchases(tenantId, query = {}) {
     Purchase.countDocuments(filter)
   ]);
 
-  const { returnedByPoId, paidByPoId } = await computePurchaseFinancialMaps(
+  const { returnedByPoId, paidByPoId, refundedByPoId } = await computePurchaseFinancialMaps(
     tenantId,
     items.map((po) => po._id)
   );
@@ -536,7 +568,8 @@ async function listPurchases(tenantId, query = {}) {
     attachPurchaseSummary(
       po,
       returnedByPoId.get(String(po._id)) || 0,
-      paidByPoId.get(String(po._id)) || 0
+      paidByPoId.get(String(po._id)) || 0,
+      refundedByPoId.get(String(po._id)) || 0
     )
   );
 
@@ -583,7 +616,8 @@ async function getPurchaseById(tenantId, purchaseId) {
   const enrichedSummary = attachPurchaseSummary(
     poObj,
     financialMaps.returnedByPoId.get(String(purchase._id)) || 0,
-    financialMaps.paidByPoId.get(String(purchase._id)) || 0
+    financialMaps.paidByPoId.get(String(purchase._id)) || 0,
+    financialMaps.refundedByPoId.get(String(purchase._id)) || 0
   );
 
   return {
@@ -831,7 +865,7 @@ async function listPurchaseReturns(tenantId, query = {}) {
     PurchaseReturn.find(filter)
       .populate({
         path: 'purchaseId',
-        select: 'purchaseNumber supplierId',
+        select: 'purchaseNumber supplierId grandTotal status',
         populate: { path: 'supplierId', select: 'name state' }
       })
       .sort(sort)
@@ -841,12 +875,33 @@ async function listPurchaseReturns(tenantId, query = {}) {
     PurchaseReturn.countDocuments(filter)
   ]);
 
-  const enrichedItems = items.map((ret) => ({
-    ...ret,
-    purchaseNumber: ret.purchaseId?.purchaseNumber || '',
-    supplierName: ret.purchaseId?.supplierId?.name || '',
-    supplierState: ret.purchaseId?.supplierId?.state || ''
-  }));
+  const poIds = [...new Set(items.map((r) => r.purchaseId?._id).filter(Boolean))];
+  const { returnedByPoId, paidByPoId, refundedByPoId, refundedByReturnId } =
+    await computePurchaseFinancialMaps(tenantId, poIds);
+
+  const enrichedItems = items.map((ret) => {
+    const poKey = String(ret.purchaseId?._id || ret.purchaseId || '');
+    const prKey = String(ret._id);
+    const poGrandTotal = Number(ret.purchaseId?.grandTotal || 0);
+    const poReturned = returnedByPoId.get(poKey) || 0;
+    const poPaid = paidByPoId.get(poKey) || 0;
+    const poRefunded = refundedByPoId.get(poKey) || 0;
+    const poNetPayable = Math.max(0, round2(poGrandTotal - poReturned));
+    const poOverpaidRemaining = Math.max(0, round2(poPaid - poNetPayable - poRefunded));
+    const refundedAmount = refundedByReturnId.get(prKey) || 0;
+    const unrefundedReturn = Math.max(0, round2(Number(ret.grandTotal || 0) - refundedAmount));
+    const refundableAmount = ret.status === 'cancelled' ? 0 : round2(Math.min(unrefundedReturn, poOverpaidRemaining));
+
+    return {
+      ...ret,
+      purchaseNumber: ret.purchaseId?.purchaseNumber || '',
+      supplierId: ret.purchaseId?.supplierId?._id ? String(ret.purchaseId.supplierId._id) : '',
+      supplierName: ret.purchaseId?.supplierId?.name || '',
+      supplierState: ret.purchaseId?.supplierId?.state || '',
+      refundedAmount: round2(refundedAmount),
+      refundableAmount
+    };
+  });
 
   return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
@@ -855,7 +910,7 @@ async function getPurchaseReturnById(tenantId, returnId) {
   const doc = await findTenantRecord(PurchaseReturn, returnId, tenantId, { label: 'PurchaseReturn' });
   await doc.populate({
     path: 'purchaseId',
-    select: 'purchaseNumber supplierId',
+    select: 'purchaseNumber supplierId grandTotal status',
     populate: { path: 'supplierId', select: 'name state' }
   });
   const items = await PurchaseReturnItem.find({ purchaseReturnId: doc._id })
@@ -865,10 +920,27 @@ async function getPurchaseReturnById(tenantId, returnId) {
     })
     .lean();
 
+  const poKey = String(doc.purchaseId?._id || doc.purchaseId || '');
+  const { returnedByPoId, paidByPoId, refundedByPoId, refundedByReturnId } =
+    await computePurchaseFinancialMaps(tenantId, poKey ? [doc.purchaseId._id] : []);
+  const poNetPayable = Math.max(0, round2(Number(doc.purchaseId?.grandTotal || 0) - (returnedByPoId.get(poKey) || 0)));
+  const poOverpaidRemaining = Math.max(
+    0,
+    round2((paidByPoId.get(poKey) || 0) - poNetPayable - (refundedByPoId.get(poKey) || 0))
+  );
+  const refundedAmount = refundedByReturnId.get(String(doc._id)) || 0;
+  const refundableAmount =
+    doc.status === 'cancelled'
+      ? 0
+      : round2(Math.min(Math.max(0, round2(Number(doc.grandTotal || 0) - refundedAmount)), poOverpaidRemaining));
+
   return {
     ...doc.toObject(),
     purchaseNumber: doc.purchaseId?.purchaseNumber || '',
+    supplierId: doc.purchaseId?.supplierId?._id ? String(doc.purchaseId.supplierId._id) : '',
     supplierName: doc.purchaseId?.supplierId?.name || '',
+    refundedAmount: round2(refundedAmount),
+    refundableAmount,
     items
   };
 }

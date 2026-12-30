@@ -11,6 +11,7 @@ import {
   ShoppingBag,
   Wallet,
   IndianRupee,
+  ArrowDownLeft,
   Upload,
   Download,
 } from 'lucide-react';
@@ -163,7 +164,9 @@ function normalizePurchase(po) {
     grandTotal: Number(po.grandTotal || 0),
     returnedAmount: Number(po.returnedAmount || 0),
     paidAmount: Number(po.paidAmount || 0),
+    refundedAmount: Number(po.refundedAmount || 0),
     balanceAmount: Number(po.balanceAmount || 0),
+    refundableAmount: Number(po.refundableAmount || 0),
     paymentStatus: po.paymentStatus || 'unpaid',
   };
 }
@@ -174,9 +177,12 @@ function normalizePurchaseReturn(pr) {
     id: String(pr._id),
     purchaseId: String(pr.purchaseId?._id || pr.purchaseId || ''),
     purchaseNumber: pr.purchaseNumber || pr.purchaseId?.purchaseNumber || '-',
+    supplierId: String(pr.supplierId || pr.purchaseId?.supplierId?._id || pr.purchaseId?.supplierId || ''),
     supplierName: pr.supplierName || pr.purchaseId?.supplierId?.name || '-',
     date: pr.returnDate ? String(pr.returnDate).slice(0, 10) : '',
     grandTotal: Number(pr.grandTotal || 0),
+    refundedAmount: Number(pr.refundedAmount || 0),
+    refundableAmount: Number(pr.refundableAmount || 0),
   };
 }
 
@@ -237,6 +243,20 @@ export function PurchasesPage() {
     paymentNumber: '',
     supplierId: '',
     purchaseId: '',
+    date: todayISO(),
+    amount: '',
+    paymentMode: 'bank_transfer',
+    reference: '',
+    notes: '',
+  });
+
+  const [refundModalOpen, setRefundModalOpen] = useState(false);
+  const [refundError, setRefundError] = useState('');
+  const [refundSaving, setRefundSaving] = useState(false);
+  const [refundForm, setRefundForm] = useState({
+    paymentNumber: '',
+    supplierId: '',
+    purchaseReturnId: '',
     date: todayISO(),
     amount: '',
     paymentMode: 'bank_transfer',
@@ -319,10 +339,12 @@ export function PurchasesPage() {
     );
     const paid = round2(confirmed.reduce((acc, p) => acc + p.paidAmount, 0));
     const due = round2(confirmed.reduce((acc, p) => acc + p.balanceAmount, 0));
+    const refundableTotal = round2(confirmed.reduce((acc, p) => acc + p.refundableAmount, 0));
     const drafts = purchases.filter((p) => p.status === 'draft').length;
     const unpaidBills = confirmed.filter((p) => p.balanceAmount > 0).length;
-    return { count: confirmed.length, total, paid, due, drafts, unpaidBills };
-  }, [purchases]);
+    const refundableReturns = purchaseReturns.filter((r) => r.refundableAmount > 0).length;
+    return { count: confirmed.length, total, paid, due, refundableTotal, drafts, unpaidBills, refundableReturns };
+  }, [purchases, purchaseReturns]);
 
   const openViewDetail = async (row) => {
     setDetailLoading(true);
@@ -919,6 +941,140 @@ export function PurchasesPage() {
     }
   };
 
+  const openRefundModal = useCallback(
+    async ({ debitNote = null, po = null } = {}) => {
+      setRefundError('');
+      let generatedVoucher = `REF-${Date.now().toString().slice(-6)}`;
+      const canReadPayments =
+        currentUser?.isPlatformSuperAdmin ||
+        !currentUser?.backendAuthenticated ||
+        Boolean(currentUser?.permissions?.includes('payment:read'));
+
+      if (canReadPayments) {
+        try {
+          const existingReceipts = await fetchAllPages(api.payments, { paymentType: 'receipt' });
+          const nextNum = nextDocNumber('REF/26-27/', existingReceipts, 'paymentNumber');
+          const usedNumbers = new Set(existingReceipts.map((p) => String(p.paymentNumber || '').toUpperCase()));
+          if (!usedNumbers.has(nextNum.toUpperCase())) {
+            generatedVoucher = nextNum;
+          }
+        } catch {
+          // keep timestamp voucher fallback
+        }
+      }
+
+      const fallbackReturn =
+        debitNote ||
+        (po ? purchaseReturns.find((r) => r.purchaseId === po.id && r.refundableAmount > 0) : null) ||
+        purchaseReturns.find((r) => r.refundableAmount > 0) ||
+        null;
+
+      const resolvedSupplierId =
+        fallbackReturn?.supplierId || po?.supplierId || suppliers[0]?.id || '';
+      const initialAmt =
+        fallbackReturn && fallbackReturn.refundableAmount > 0
+          ? String(round2(fallbackReturn.refundableAmount))
+          : po && po.refundableAmount > 0
+            ? String(round2(po.refundableAmount))
+            : '';
+
+      setRefundForm({
+        paymentNumber: generatedVoucher,
+        supplierId: resolvedSupplierId,
+        purchaseReturnId: fallbackReturn?.id || '',
+        date: todayISO(),
+        amount: initialAmt,
+        paymentMode: 'bank_transfer',
+        reference: fallbackReturn?.returnNumber || po?.purchaseNumber || '',
+        notes: fallbackReturn?.returnNumber
+          ? `Supplier refund against ${fallbackReturn.returnNumber}`
+          : '',
+      });
+      setRefundModalOpen(true);
+    },
+    [currentUser, purchaseReturns, suppliers]
+  );
+
+  const openRefundableReturnsForSupplier = useMemo(() => {
+    if (!refundForm.supplierId) return [];
+    return purchaseReturns.filter(
+      (r) => r.supplierId === refundForm.supplierId && r.refundableAmount > 0
+    );
+  }, [purchaseReturns, refundForm.supplierId]);
+
+  const selectedRefundReturn = useMemo(
+    () => openRefundableReturnsForSupplier.find((r) => r.id === refundForm.purchaseReturnId) || null,
+    [openRefundableReturnsForSupplier, refundForm.purchaseReturnId]
+  );
+
+  const handleRefundSupplierSubmit = async (e) => {
+    e.preventDefault();
+    setRefundError('');
+
+    const voucher = String(refundForm.paymentNumber || '').trim().toUpperCase();
+    const amount = round2(Number(refundForm.amount) || 0);
+
+    if (!refundForm.supplierId) {
+      setRefundError('Select a supplier.');
+      return;
+    }
+    if (!voucher) {
+      setRefundError('Voucher / Receipt number is required.');
+      return;
+    }
+    if (amount <= 0) {
+      setRefundError('Enter a refund amount greater than zero.');
+      return;
+    }
+    if (selectedRefundReturn && amount > round2(selectedRefundReturn.refundableAmount)) {
+      setRefundError(
+        `Refund amount cannot exceed remaining Debit Note refundable balance (${formatINR(selectedRefundReturn.refundableAmount)}).`
+      );
+      return;
+    }
+
+    const allocations = [];
+    if (selectedRefundReturn) {
+      const allocAmount = round2(Math.min(amount, selectedRefundReturn.refundableAmount));
+      if (allocAmount > 0) {
+        allocations.push({
+          invoiceType: 'PurchaseReturn',
+          invoiceId: selectedRefundReturn.id,
+          allocatedAmount: allocAmount,
+        });
+      }
+    }
+
+    setRefundSaving(true);
+    try {
+      await api.payments.create({
+        paymentType: 'receipt',
+        partyType: 'Supplier',
+        partyId: refundForm.supplierId,
+        paymentNumber: voucher,
+        paymentDate: refundForm.date || todayISO(),
+        amount,
+        paymentMode: refundForm.paymentMode || 'bank_transfer',
+        reference: String(refundForm.reference || '').trim(),
+        notes: String(refundForm.notes || '').trim(),
+        status: 'completed',
+        allocations,
+      });
+      notify(
+        selectedRefundReturn
+          ? `Recorded ${formatINR(amount)} supplier refund for ${selectedRefundReturn.returnNumber}.`
+          : `Recorded ${formatINR(amount)} supplier refund.`,
+        'success'
+      );
+      setRefundModalOpen(false);
+      await loadPurchaseData();
+    } catch (err) {
+      setRefundError(extractApiError(err, 'Failed to record supplier refund.'));
+    } finally {
+      setRefundSaving(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -941,6 +1097,21 @@ export function PurchasesPage() {
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
+            {canPaySupplier && summary.refundableTotal > 0 && (
+              <button
+                type="button"
+                onClick={() => openRefundModal()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-[13px] font-semibold text-emerald-800 bg-emerald-50/70 border border-emerald-200 hover:bg-emerald-100/70 rounded-lg shadow-2xs cursor-pointer transition-all"
+              >
+                <ArrowDownLeft className="w-4 h-4 text-emerald-700" />
+                <span>Receive Refund</span>
+                {summary.refundableReturns > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold bg-emerald-600 text-white tabular-nums">
+                    {summary.refundableReturns}
+                  </span>
+                )}
+              </button>
+            )}
             {canPaySupplier && suppliers.length > 0 && (
               <button
                 type="button"
@@ -1087,6 +1258,8 @@ export function PurchasesPage() {
               render: (r) =>
                 r.balanceAmount > 0 ? (
                   <span className="text-amber-700 font-medium">{formatINR(r.balanceAmount)}</span>
+                ) : r.refundableAmount > 0 ? (
+                  <span className="text-emerald-700 font-medium">Refund {formatINR(r.refundableAmount)}</span>
                 ) : (
                   '—'
                 ),
@@ -1122,6 +1295,19 @@ export function PurchasesPage() {
                       >
                         <IndianRupee className="w-3 h-3" />
                         <span>Pay</span>
+                      </button>
+                    )}
+                  {['received', 'partially_returned', 'returned'].includes(r.status) &&
+                    r.refundableAmount > 0 &&
+                    canPaySupplier && (
+                      <button
+                        type="button"
+                        onClick={() => openRefundModal({ po: r })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 rounded-md cursor-pointer transition-colors"
+                        title="Receive refund from supplier"
+                      >
+                        <ArrowDownLeft className="w-3 h-3" />
+                        <span>Refund</span>
                       </button>
                     )}
                   <button
@@ -1192,6 +1378,50 @@ export function PurchasesPage() {
               label: 'Return Value',
               align: 'right',
               render: (r) => <span className="font-medium text-slate-900">{formatINR(r.grandTotal)}</span>,
+            },
+            {
+              key: 'refundedAmount',
+              label: 'Refunded',
+              align: 'right',
+              render: (r) =>
+                r.refundedAmount > 0 ? (
+                  <span className="font-medium text-emerald-700">{formatINR(r.refundedAmount)}</span>
+                ) : (
+                  '—'
+                ),
+            },
+            {
+              key: 'refundableAmount',
+              label: 'Refund Status',
+              align: 'right',
+              render: (r) =>
+                r.refundableAmount > 0 ? (
+                  <span className="font-semibold text-[#1D4ED8]">Due {formatINR(r.refundableAmount)}</span>
+                ) : r.refundedAmount > 0 ? (
+                  <span className="text-[12px] font-medium text-emerald-700">Refund Settled</span>
+                ) : (
+                  <span className="text-[12px] text-slate-500">Adjusted in Bill</span>
+                ),
+            },
+            {
+              key: 'actions',
+              label: 'Actions',
+              sortable: false,
+              align: 'right',
+              render: (r) =>
+                r.refundableAmount > 0 && canPaySupplier ? (
+                  <button
+                    type="button"
+                    onClick={() => openRefundModal({ debitNote: r })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 rounded-md cursor-pointer transition-colors"
+                    title="Receive supplier refund for this Debit Note"
+                  >
+                    <ArrowDownLeft className="w-3 h-3" />
+                    <span>Receive Refund</span>
+                  </button>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                ),
             },
           ]}
         />
@@ -1561,8 +1791,8 @@ export function PurchasesPage() {
         size="lg"
         footer={
           detailPo &&
-          ['received', 'partially_returned'].includes(detailPo.status) &&
-          detailPo.balanceAmount > 0 &&
+          ['received', 'partially_returned', 'returned'].includes(detailPo.status) &&
+          (detailPo.balanceAmount > 0 || detailPo.refundableAmount > 0) &&
           canPaySupplier ? (
             <>
               <button
@@ -1572,18 +1802,34 @@ export function PurchasesPage() {
               >
                 Close
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const targetPo = detailPo;
-                  setDetailPo(null);
-                  openPayModal(targetPo);
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-2xs cursor-pointer transition-colors"
-              >
-                <Wallet className="w-3.5 h-3.5" />
-                Pay Supplier ({formatINR(detailPo.balanceAmount)})
-              </button>
+              {detailPo.balanceAmount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetPo = detailPo;
+                    setDetailPo(null);
+                    openPayModal(targetPo);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-2xs cursor-pointer transition-colors"
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  Pay Supplier ({formatINR(detailPo.balanceAmount)})
+                </button>
+              )}
+              {detailPo.refundableAmount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetPo = detailPo;
+                    setDetailPo(null);
+                    openRefundModal({ po: targetPo });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-2xs cursor-pointer transition-colors"
+                >
+                  <ArrowDownLeft className="w-3.5 h-3.5" />
+                  Receive Refund ({formatINR(detailPo.refundableAmount)})
+                </button>
+              )}
             </>
           ) : null
         }
@@ -1613,8 +1859,18 @@ export function PurchasesPage() {
                 <div className="font-medium text-emerald-700 tabular-nums">{formatINR(detailPo.paidAmount)}</div>
               </div>
               <div>
-                <div className="text-slate-500">Balance Due</div>
-                <div className="font-medium text-amber-700 tabular-nums">{formatINR(detailPo.balanceAmount)}</div>
+                <div className="text-slate-500">
+                  {detailPo.refundableAmount > 0 ? 'Refund Due' : 'Balance Due'}
+                </div>
+                <div
+                  className={`font-medium tabular-nums ${
+                    detailPo.refundableAmount > 0 ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {detailPo.refundableAmount > 0
+                    ? formatINR(detailPo.refundableAmount)
+                    : formatINR(detailPo.balanceAmount)}
+                </div>
               </div>
             </div>
 
@@ -2023,6 +2279,235 @@ export function PurchasesPage() {
                 value={payForm.notes}
                 onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })}
                 placeholder="Optional payment note"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Receive Supplier Refund Modal */}
+      <Modal
+        open={refundModalOpen}
+        onClose={() => {
+          if (!refundSaving) setRefundModalOpen(false);
+        }}
+        title="Receive Supplier Refund"
+        subtitle="Record money received back from a supplier against an overpaid Purchase Return (Debit Note)."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setRefundModalOpen(false)}
+              disabled={refundSaving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="purchase-refund-form"
+              disabled={refundSaving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-[13.5px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-60 transition-colors"
+            >
+              <ArrowDownLeft className="w-4 h-4" />
+              {refundSaving ? 'Saving...' : 'Record Refund'}
+            </button>
+          </>
+        }
+      >
+        <form id="purchase-refund-form" onSubmit={handleRefundSupplierSubmit} className="space-y-3.5">
+          {refundError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {refundError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Refund Receipt No. *</label>
+              <input
+                type="text"
+                required
+                value={refundForm.paymentNumber}
+                onChange={(e) => setRefundForm({ ...refundForm, paymentNumber: e.target.value.toUpperCase() })}
+                className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Receipt Date *</label>
+              <input
+                type="date"
+                required
+                value={refundForm.date}
+                onChange={(e) => setRefundForm({ ...refundForm, date: e.target.value })}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Supplier *</label>
+              <Select
+                value={refundForm.supplierId}
+                onChange={(e) => {
+                  const nextSupplierId = e.target.value;
+                  const firstRet = purchaseReturns.find(
+                    (r) => r.supplierId === nextSupplierId && r.refundableAmount > 0
+                  );
+                  setRefundForm((prev) => ({
+                    ...prev,
+                    supplierId: nextSupplierId,
+                    purchaseReturnId: firstRet?.id || '',
+                    amount: firstRet ? String(round2(firstRet.refundableAmount)) : '',
+                    reference: firstRet?.returnNumber || '',
+                    notes: firstRet ? `Supplier refund against ${firstRet.returnNumber}` : '',
+                  }));
+                }}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">-- Select Supplier --</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Against Debit Note</label>
+              <Select
+                value={refundForm.purchaseReturnId}
+                onChange={(e) => {
+                  const retId = e.target.value;
+                  const matchedRet = openRefundableReturnsForSupplier.find((r) => r.id === retId);
+                  setRefundForm((prev) => ({
+                    ...prev,
+                    purchaseReturnId: retId,
+                    amount: matchedRet ? String(round2(matchedRet.refundableAmount)) : prev.amount,
+                    reference: matchedRet ? matchedRet.returnNumber : '',
+                    notes: matchedRet ? `Supplier refund against ${matchedRet.returnNumber}` : '',
+                  }));
+                }}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">On Account (Unallocated)</option>
+                {openRefundableReturnsForSupplier.map((ret) => (
+                  <option key={ret.id} value={ret.id}>
+                    {ret.returnNumber} ({ret.purchaseNumber}) — Due {formatINR(ret.refundableAmount)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {selectedRefundReturn && (
+            <div className="grid grid-cols-3 gap-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3 text-[12px] tabular-nums">
+              <div>
+                <div className="text-slate-500">Return Value</div>
+                <div className="font-semibold text-slate-900">{formatINR(selectedRefundReturn.grandTotal)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Already Refunded</div>
+                <div className="font-semibold text-slate-700">{formatINR(selectedRefundReturn.refundedAmount)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Refund Due</div>
+                <div className="font-semibold text-emerald-700">{formatINR(selectedRefundReturn.refundableAmount)}</div>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-[12px] font-medium text-slate-700">Refund Amount (₹) *</label>
+                {selectedRefundReturn && selectedRefundReturn.refundableAmount > 0 && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRefundForm((prev) => ({
+                          ...prev,
+                          amount: String(round2(selectedRefundReturn.refundableAmount / 2)),
+                        }))
+                      }
+                      className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer transition-colors"
+                    >
+                      50%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRefundForm((prev) => ({
+                          ...prev,
+                          amount: String(round2(selectedRefundReturn.refundableAmount)),
+                        }))
+                      }
+                      className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/70 cursor-pointer transition-colors"
+                    >
+                      Full Refund
+                    </button>
+                  </div>
+                )}
+              </div>
+              <input
+                type="number"
+                required
+                min="0.01"
+                step="0.01"
+                max={selectedRefundReturn ? round2(selectedRefundReturn.refundableAmount) : undefined}
+                value={refundForm.amount}
+                onChange={(e) => setRefundForm({ ...refundForm, amount: e.target.value })}
+                placeholder="0.00"
+                className="w-full h-10 px-3 text-[14px] font-semibold border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-100 focus:border-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1.5">Receipt Mode *</label>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {PAYMENT_MODES.map((m) => {
+                  const active = refundForm.paymentMode === m.value;
+                  return (
+                    <button
+                      key={m.value}
+                      type="button"
+                      onClick={() => setRefundForm({ ...refundForm, paymentMode: m.value })}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-[12px] font-medium border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                          : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Reference / UTR / Cheque No.</label>
+              <input
+                type="text"
+                value={refundForm.reference}
+                onChange={(e) => setRefundForm({ ...refundForm, reference: e.target.value })}
+                placeholder="UTR / Txn ID / Debit Note ref"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Notes</label>
+              <input
+                type="text"
+                value={refundForm.notes}
+                onChange={(e) => setRefundForm({ ...refundForm, notes: e.target.value })}
+                placeholder="Optional refund note"
                 className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
               />
             </div>

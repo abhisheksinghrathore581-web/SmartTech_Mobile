@@ -109,9 +109,19 @@ async function getDashboardSummary(tenantId) {
     : [];
 
   const purchaseIdsForAlloc = activePurchases.map((p) => p._id);
-  const purchaseAllocations = purchaseIdsForAlloc.length > 0
-    ? await PaymentAllocation.find({ invoiceType: 'Purchase', invoiceId: { $in: purchaseIdsForAlloc } }).lean()
-    : [];
+  const completedPaymentIds = payments.map((p) => p._id);
+  const purchaseReturnIdsForAlloc = purchaseReturns.map((pr) => pr._id);
+  const [purchaseAllocations, completedPaymentAllocations, returnRefundAllocations] = await Promise.all([
+    purchaseIdsForAlloc.length > 0
+      ? PaymentAllocation.find({ invoiceType: 'Purchase', invoiceId: { $in: purchaseIdsForAlloc } }).lean()
+      : [],
+    completedPaymentIds.length > 0
+      ? PaymentAllocation.find({ paymentId: { $in: completedPaymentIds } }).lean()
+      : [],
+    purchaseReturnIdsForAlloc.length > 0
+      ? PaymentAllocation.find({ invoiceType: 'PurchaseReturn', invoiceId: { $in: purchaseReturnIdsForAlloc } }).lean()
+      : []
+  ]);
 
   const productMap = new Map(products.map((p) => [String(p._id), p]));
   const categoryMap = new Map(categories.map((c) => [String(c._id), c.name]));
@@ -179,15 +189,47 @@ async function getDashboardSummary(tenantId) {
     salesReturnedBySaleId.set(key, round2((salesReturnedBySaleId.get(key) || 0) + sr.grandTotal));
   }
 
-  // Customer receivables & Supplier payables
-  const customerOpening = customers.reduce((sum, c) => sum + Math.max(0, Number(c.openingBalance) || 0), 0);
-  const salesBalanceSum = activeSales.reduce((sum, s) => {
+  // Customer receivables & Supplier payables (aligned with customer/supplier balances)
+  const allocatedByPaymentId = new Map();
+  for (const alloc of completedPaymentAllocations) {
+    const key = String(alloc.paymentId);
+    allocatedByPaymentId.set(key, round2((allocatedByPaymentId.get(key) || 0) + alloc.allocatedAmount));
+  }
+
+  const unallocatedCreditByCustomerId = new Map();
+  const unallocatedPaidBySupplierId = new Map();
+  const unallocatedRefundBySupplierId = new Map();
+  for (const pay of payments) {
+    const unallocated = Math.max(0, round2(pay.amount - (allocatedByPaymentId.get(String(pay._id)) || 0)));
+    if (unallocated <= 0) continue;
+    const partyKey = String(pay.partyId);
+    if (pay.partyType === 'Customer' && pay.paymentType === 'receipt') {
+      unallocatedCreditByCustomerId.set(partyKey, round2((unallocatedCreditByCustomerId.get(partyKey) || 0) + unallocated));
+    } else if (pay.partyType === 'Supplier' && pay.paymentType === 'payment') {
+      unallocatedPaidBySupplierId.set(partyKey, round2((unallocatedPaidBySupplierId.get(partyKey) || 0) + unallocated));
+    } else if (pay.partyType === 'Supplier' && pay.paymentType === 'receipt') {
+      unallocatedRefundBySupplierId.set(partyKey, round2((unallocatedRefundBySupplierId.get(partyKey) || 0) + unallocated));
+    }
+  }
+
+  const salesDueByCustomerId = new Map();
+  for (const s of activeSales) {
     const retAmt = salesReturnedBySaleId.get(String(s._id)) || 0;
     const netDue = Math.max(0, round2(s.grandTotal - retAmt));
     const remaining = Math.max(0, round2(netDue - (Number(s.paidAmount) || 0)));
-    return sum + remaining;
-  }, 0);
-  const totalReceivables = round2(customerOpening + salesBalanceSum);
+    const custKey = String(s.customerId);
+    salesDueByCustomerId.set(custKey, round2((salesDueByCustomerId.get(custKey) || 0) + remaining));
+  }
+  let totalReceivables = 0;
+  for (const c of customers) {
+    const custKey = String(c._id);
+    const bal = round2(
+      (Number(c.openingBalance) || 0) +
+      (salesDueByCustomerId.get(custKey) || 0) -
+      (unallocatedCreditByCustomerId.get(custKey) || 0)
+    );
+    totalReceivables = round2(totalReceivables + Math.max(0, bal));
+  }
 
   const allocatedByPurchaseId = new Map();
   for (const alloc of purchaseAllocations) {
@@ -195,19 +237,41 @@ async function getDashboardSummary(tenantId) {
     allocatedByPurchaseId.set(key, round2((allocatedByPurchaseId.get(key) || 0) + alloc.allocatedAmount));
   }
   const purchaseReturnedByPoId = new Map();
+  const returnToPoId = new Map();
   for (const pr of purchaseReturns) {
-    const key = String(pr.purchaseId);
-    purchaseReturnedByPoId.set(key, round2((purchaseReturnedByPoId.get(key) || 0) + pr.grandTotal));
+    const poKey = String(pr.purchaseId);
+    purchaseReturnedByPoId.set(poKey, round2((purchaseReturnedByPoId.get(poKey) || 0) + pr.grandTotal));
+    returnToPoId.set(String(pr._id), poKey);
+  }
+  const refundedByPoId = new Map();
+  for (const alloc of returnRefundAllocations) {
+    const poKey = returnToPoId.get(String(alloc.invoiceId));
+    if (poKey) {
+      refundedByPoId.set(poKey, round2((refundedByPoId.get(poKey) || 0) + alloc.allocatedAmount));
+    }
   }
 
-  const supplierOpening = suppliers.reduce((sum, s) => sum + Math.max(0, Number(s.openingBalance) || 0), 0);
-  let purchaseDueSum = 0;
+  const purchaseNetBySupplierId = new Map();
   for (const po of activePurchases) {
-    const retAmt = purchaseReturnedByPoId.get(String(po._id)) || 0;
-    const paidAmt = allocatedByPurchaseId.get(String(po._id)) || 0;
-    purchaseDueSum = round2(purchaseDueSum + Math.max(0, po.grandTotal - retAmt - paidAmt));
+    const poKey = String(po._id);
+    const retAmt = purchaseReturnedByPoId.get(poKey) || 0;
+    const paidAmt = allocatedByPurchaseId.get(poKey) || 0;
+    const refundAmt = refundedByPoId.get(poKey) || 0;
+    const netPo = round2(po.grandTotal - retAmt - paidAmt + refundAmt);
+    const supKey = String(po.supplierId);
+    purchaseNetBySupplierId.set(supKey, round2((purchaseNetBySupplierId.get(supKey) || 0) + netPo));
   }
-  const totalPayables = round2(supplierOpening + purchaseDueSum);
+  let totalPayables = 0;
+  for (const s of suppliers) {
+    const supKey = String(s._id);
+    const bal = round2(
+      (Number(s.openingBalance) || 0) +
+      (purchaseNetBySupplierId.get(supKey) || 0) -
+      (unallocatedPaidBySupplierId.get(supKey) || 0) +
+      (unallocatedRefundBySupplierId.get(supKey) || 0)
+    );
+    totalPayables = round2(totalPayables + Math.max(0, bal));
+  }
 
   // Stock valuation & low stock alerts
   let stockValue = 0;
@@ -267,7 +331,7 @@ async function getDashboardSummary(tenantId) {
   // Payment mode split for customer receipts
   const payModeMap = new Map();
   for (const pay of payments) {
-    if (pay.paymentType === 'receipt') {
+    if (pay.paymentType === 'receipt' && pay.partyType === 'Customer') {
       const label = PAYMENT_MODE_LABELS[pay.paymentMode] || pay.paymentMode;
       payModeMap.set(label, round2((payModeMap.get(label) || 0) + pay.amount));
     }

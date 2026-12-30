@@ -79,10 +79,10 @@ export function DashboardPage() {
   const isInitialLoading = dashboardLoading && !dashboardData;
 
   const statusText = dashboardLoading
-    ? 'Syncing live figures from MongoDB...'
+    ? 'Syncing live figures from DB...'
     : dashboardError
       ? `Backend error: ${dashboardError}`
-      : 'Live store figures from MongoDB';
+      : 'Live store figures from DB';
 
   return (
     <div>
@@ -363,236 +363,235 @@ export function DashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Recent Invoices */}
         {can('sales', 'view') && (
-        <div className={`${can('inventory', 'view') || can('master_data', 'view') || can('warranty', 'view') ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden`}>
-          <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-200">
-            <h2 className="text-[16px] font-semibold text-slate-900">Recent Invoices</h2>
-            <button
-              type="button"
-              onClick={() => navigate('sales')}
-              className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
-            >
-              <span>View all</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {isInitialLoading ? (
-            <SkeletonTableRows rows={4} columns={5} />
-          ) : recentSales.length === 0 ? (
-            <div className="px-4 py-10 text-center text-[13.5px] text-slate-500">
-              No invoices recorded in database yet.
+          <div className={`${can('inventory', 'view') || can('master_data', 'view') || can('warranty', 'view') ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden`}>
+            <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-200">
+              <h2 className="text-[16px] font-semibold text-slate-900">Recent Invoices</h2>
+              <button
+                type="button"
+                onClick={() => navigate('sales')}
+                className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
+              >
+                <span>View all</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
-          ) : (
-            <>
-              {/* Mobile Cards */}
-              <div className="md:hidden divide-y divide-slate-100">
-                {recentSales.map((inv) => (
-                  <div
-                    key={inv.id}
-                    onClick={() => navigate('sales', { viewInvoiceId: inv.id })}
-                    className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50 cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-mono text-[13px] font-semibold text-[#2563EB] truncate">
-                        {inv.invoiceNumber}
-                      </div>
-                      <div className="text-[13.5px] font-medium text-slate-900 truncate mt-0.5">
-                        {inv.customerName}
-                      </div>
-                      <div className="text-[12px] text-slate-500 mt-0.5">{formatDate(inv.date)}</div>
-                    </div>
-                    <div className="text-right shrink-0 space-y-1">
-                      <div className="text-[14px] font-bold text-slate-900 tabular-nums">
-                        {formatINR(inv.payInfo.grandTotal)}
-                      </div>
-                      <StatusText status={inv.payInfo.label} />
-                      {inv.payInfo.balance > 0 && (
-                        <div className="text-[11.5px] font-medium text-red-700 tabular-nums">
-                          Due {formatINR(inv.payInfo.balance)}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
 
-              {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto erp-scrollbar">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50/90 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
-                      <th className="px-4 py-3">Invoice</th>
-                      <th className="px-4 py-3">Customer</th>
-                      <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3 text-right">Total</th>
-                      <th className="px-4 py-3 text-right">Balance</th>
-                      <th className="px-4 py-3">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-[13.5px]">
-                    {recentSales.map((inv) => (
-                      <tr
-                        key={inv.id}
-                        onClick={() => navigate('sales', { viewInvoiceId: inv.id })}
-                        className="hover:bg-slate-50/80 cursor-pointer transition-colors"
-                      >
-                        <td className="px-4 py-3 font-mono text-[13px] font-semibold text-[#2563EB] whitespace-nowrap">
-                          {inv.invoiceNumber}
-                        </td>
-                        <td className="px-4 py-3 text-slate-800 font-medium truncate max-w-[180px]">{inv.customerName}</td>
-                        <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{formatDate(inv.date)}</td>
-                        <td className="px-4 py-3 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                          {formatINR(inv.payInfo.grandTotal)}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap text-slate-600">
-                          {inv.payInfo.balance > 0 ? (
-                            <span className="text-red-700 font-semibold">{formatINR(inv.payInfo.balance)}</span>
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <StatusText status={inv.payInfo.label} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            {isInitialLoading ? (
+              <SkeletonTableRows rows={4} columns={5} />
+            ) : recentSales.length === 0 ? (
+              <div className="px-4 py-10 text-center text-[13.5px] text-slate-500">
+                No invoices recorded in database yet.
               </div>
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                {/* Mobile Cards */}
+                <div className="md:hidden divide-y divide-slate-100">
+                  {recentSales.map((inv) => (
+                    <div
+                      key={inv.id}
+                      onClick={() => navigate('sales', { viewInvoiceId: inv.id })}
+                      className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono text-[13px] font-semibold text-[#2563EB] truncate">
+                          {inv.invoiceNumber}
+                        </div>
+                        <div className="text-[13.5px] font-medium text-slate-900 truncate mt-0.5">
+                          {inv.customerName}
+                        </div>
+                        <div className="text-[12px] text-slate-500 mt-0.5">{formatDate(inv.date)}</div>
+                      </div>
+                      <div className="text-right shrink-0 space-y-1">
+                        <div className="text-[14px] font-bold text-slate-900 tabular-nums">
+                          {formatINR(inv.payInfo.grandTotal)}
+                        </div>
+                        <StatusText status={inv.payInfo.label} />
+                        {inv.payInfo.balance > 0 && (
+                          <div className="text-[11.5px] font-medium text-red-700 tabular-nums">
+                            Due {formatINR(inv.payInfo.balance)}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto erp-scrollbar">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50/90 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
+                        <th className="px-4 py-3">Invoice</th>
+                        <th className="px-4 py-3">Customer</th>
+                        <th className="px-4 py-3">Date</th>
+                        <th className="px-4 py-3 text-right">Total</th>
+                        <th className="px-4 py-3 text-right">Balance</th>
+                        <th className="px-4 py-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-[13.5px]">
+                      {recentSales.map((inv) => (
+                        <tr
+                          key={inv.id}
+                          onClick={() => navigate('sales', { viewInvoiceId: inv.id })}
+                          className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                        >
+                          <td className="px-4 py-3 font-mono text-[13px] font-semibold text-[#2563EB] whitespace-nowrap">
+                            {inv.invoiceNumber}
+                          </td>
+                          <td className="px-4 py-3 text-slate-800 font-medium truncate max-w-[180px]">{inv.customerName}</td>
+                          <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{formatDate(inv.date)}</td>
+                          <td className="px-4 py-3 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                            {formatINR(inv.payInfo.grandTotal)}
+                          </td>
+                          <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap text-slate-600">
+                            {inv.payInfo.balance > 0 ? (
+                              <span className="text-red-700 font-semibold">{formatINR(inv.payInfo.balance)}</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <StatusText status={inv.payInfo.label} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
         )}
 
         {/* Side Alerts: Low Stock + Active Service Jobs */}
         {(can('inventory', 'view') || can('master_data', 'view') || can('warranty', 'view')) && (
-        <div className={`${can('sales', 'view') ? 'lg:col-span-4' : 'lg:col-span-12'} space-y-5`}>
-          {(can('inventory', 'view') || can('master_data', 'view')) && (
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <Boxes className="w-4 h-4 text-slate-500" />
-                <h2 className="text-[15px] font-semibold text-slate-900">Low Stock Alerts</h2>
-              </div>
-              {can('inventory', 'view') && (
-                <button
-                  type="button"
-                  onClick={() => navigate('inventory')}
-                  className="text-[12.5px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
-                >
-                  Inventory
-                </button>
-              )}
-            </div>
-            <div className="divide-y divide-slate-100">
-              {metrics.lowStockProducts.length === 0 ? (
-                <div className="px-4 py-6 text-[13px] text-slate-500 text-center">
-                  All products are above reorder levels.
-                </div>
-              ) : (
-                metrics.lowStockProducts.slice(0, 4).map((p) => (
-                  <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13.5px] font-medium text-slate-800 truncate">{p.name}</div>
-                      <div className="text-[12px] text-slate-500 truncate">{p.variant} · Reorder at {p.reorderLevel}</div>
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[12px] font-semibold tabular-nums shrink-0 ${
-                        p.liveStock === 0
-                          ? 'bg-red-50 text-red-700'
-                          : 'bg-amber-50 text-amber-800'
-                      }`}
+          <div className={`${can('sales', 'view') ? 'lg:col-span-4' : 'lg:col-span-12'} space-y-5`}>
+            {(can('inventory', 'view') || can('master_data', 'view')) && (
+              <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <Boxes className="w-4 h-4 text-slate-500" />
+                    <h2 className="text-[15px] font-semibold text-slate-900">Low Stock Alerts</h2>
+                  </div>
+                  {can('inventory', 'view') && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('inventory')}
+                      className="text-[12.5px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
                     >
-                      {p.liveStock} left
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-          )}
-
-          {can('warranty', 'view') && (
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-slate-500" />
-                <h2 className="text-[15px] font-semibold text-slate-900">Active Service Jobs</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate('warranty')}
-                className="text-[12.5px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
-              >
-                Service Desk
-              </button>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {openJobs.length === 0 ? (
-                <div className="px-4 py-6 text-[13px] text-slate-500 text-center">
-                  No pending repair or warranty jobs.
+                      Inventory
+                    </button>
+                  )}
                 </div>
-              ) : (
-                openJobs.map((j) => (
-                  <div key={j.id} className="px-4 py-3 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13.5px] font-medium text-slate-800 truncate">{j.customerName}</div>
-                      <div className="text-[12px] text-slate-500 truncate">{j.jobNumber} · {j.productName}</div>
+                <div className="divide-y divide-slate-100">
+                  {metrics.lowStockProducts.length === 0 ? (
+                    <div className="px-4 py-6 text-[13px] text-slate-500 text-center">
+                      All products are above reorder levels.
                     </div>
-                    <StatusText status={j.status} />
+                  ) : (
+                    metrics.lowStockProducts.slice(0, 4).map((p) => (
+                      <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-medium text-slate-800 truncate">{p.name}</div>
+                          <div className="text-[12px] text-slate-500 truncate">{p.variant} · Reorder at {p.reorderLevel}</div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[12px] font-semibold tabular-nums shrink-0 ${p.liveStock === 0
+                            ? 'bg-red-50 text-red-700'
+                            : 'bg-amber-50 text-amber-800'
+                            }`}
+                        >
+                          {p.liveStock} left
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {can('warranty', 'view') && (
+              <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-slate-500" />
+                    <h2 className="text-[15px] font-semibold text-slate-900">Active Service Jobs</h2>
                   </div>
-                ))
-              )}
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('warranty')}
+                    className="text-[12.5px] font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                  >
+                    Service Desk
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {openJobs.length === 0 ? (
+                    <div className="px-4 py-6 text-[13px] text-slate-500 text-center">
+                      No pending repair or warranty jobs.
+                    </div>
+                  ) : (
+                    openJobs.map((j) => (
+                      <div key={j.id} className="px-4 py-3 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-medium text-slate-800 truncate">{j.customerName}</div>
+                          <div className="text-[12px] text-slate-500 truncate">{j.jobNumber} · {j.productName}</div>
+                        </div>
+                        <StatusText status={j.status} />
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-          )}
-        </div>
         )}
       </div>
 
       {/* Quick Module Launch Bar */}
       {(can('sales', 'create') || can('inventory', 'view') || can('accounts', 'create') || can('reports', 'view')) && (
-      <div className="mt-6 pt-5 border-t border-slate-200 flex flex-wrap items-center gap-2.5 text-[13px] text-slate-600">
-        <span className="font-semibold text-slate-400 mr-1">Shortcuts:</span>
-        {can('sales', 'create') && (
-          <button
-            type="button"
-            onClick={() => navigate('sales', 'new_pos')}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
-          >
-            <ReceiptIndianRupee className="w-3.5 h-3.5" />
-            Open POS Billing
-          </button>
-        )}
-        {can('inventory', 'view') && (
-          <button
-            type="button"
-            onClick={() => navigate('inventory', 'imei')}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
-          >
-            <Boxes className="w-3.5 h-3.5" />
-            Lookup IMEI Serial
-          </button>
-        )}
-        {can('accounts', 'create') && (
-          <button
-            type="button"
-            onClick={() => navigate('accounts')}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
-          >
-            Record Customer Receipt
-          </button>
-        )}
-        {can('reports', 'view') && (
-          <button
-            type="button"
-            onClick={() => navigate('reports', 'gst')}
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
-          >
-            View GST Summary
-          </button>
-        )}
-      </div>
+        <div className="mt-6 pt-5 border-t border-slate-200 flex flex-wrap items-center gap-2.5 text-[13px] text-slate-600">
+          <span className="font-semibold text-slate-400 mr-1">Shortcuts:</span>
+          {can('sales', 'create') && (
+            <button
+              type="button"
+              onClick={() => navigate('sales', 'new_pos')}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
+            >
+              <ReceiptIndianRupee className="w-3.5 h-3.5" />
+              Open POS Billing
+            </button>
+          )}
+          {can('inventory', 'view') && (
+            <button
+              type="button"
+              onClick={() => navigate('inventory', 'imei')}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
+            >
+              <Boxes className="w-3.5 h-3.5" />
+              Lookup IMEI Serial
+            </button>
+          )}
+          {can('accounts', 'create') && (
+            <button
+              type="button"
+              onClick={() => navigate('accounts')}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
+            >
+              Record Customer Receipt
+            </button>
+          )}
+          {can('reports', 'view') && (
+            <button
+              type="button"
+              onClick={() => navigate('reports', 'gst')}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-[#2563EB] hover:text-[#2563EB] transition-colors cursor-pointer"
+            >
+              View GST Summary
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

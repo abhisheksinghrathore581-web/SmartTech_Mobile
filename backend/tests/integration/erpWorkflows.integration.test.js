@@ -1171,4 +1171,201 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(getSettingsRes.status).toBe(200);
     expect(getSettingsRes.body.data.invoiceTerms).toBe('Subject to Ahmedabad jurisdiction.');
   }, 30000);
+
+  test('supplier refund after purchase return reconciles Debit Note, supplier CR balance, and dashboard payables', async () => {
+    const { ownerToken } = await setupAuthenticatedOwner();
+
+    const [brandRes, catRes] = await Promise.all([
+      request(app)
+        .post('/api/brands')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Anker' }),
+      request(app)
+        .post('/api/categories')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Chargers', type: 'accessory', defaultGst: 18, trackImei: false })
+    ]);
+    expect(brandRes.status).toBe(201);
+    expect(catRes.status).toBe(201);
+
+    const productRes = await request(app)
+      .post('/api/products')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        brandId: brandRes.body.data._id,
+        categoryId: catRes.body.data._id,
+        name: 'Anker 65W GaN Charger',
+        sku: 'ANK-65W',
+        trackImei: false,
+        mrp: 15000,
+        purchasePrice: 10000,
+        sellingPrice: 13500,
+        gstRate: 18,
+        currentStock: 0
+      });
+    expect(productRes.status).toBe(201);
+    const productId = productRes.body.data._id;
+
+    // Supplier A has openingBalance cleared via an unallocated On-Account payment
+    const [supARes, supBRes] = await Promise.all([
+      request(app)
+        .post('/api/suppliers')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Alpha Distributors', phone: '9876500001', openingBalance: 15000 }),
+      request(app)
+        .post('/api/suppliers')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Beta Distributors', phone: '9876500002', openingBalance: 0 })
+    ]);
+    expect(supARes.status).toBe(201);
+    expect(supBRes.status).toBe(201);
+    const supAId = supARes.body.data._id;
+    const supBId = supBRes.body.data._id;
+
+    const settleOpenPayRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'payment',
+        partyType: 'Supplier',
+        partyId: supAId,
+        paymentNumber: 'PAY-OPEN-001',
+        amount: 15000,
+        paymentMode: 'bank_transfer'
+      });
+    expect(settleOpenPayRes.status).toBe(201);
+
+    // Purchase 2 units from Supplier B (2 * 10,000 + 18% GST = 23,600) and pay in full
+    const poRes = await request(app)
+      .post('/api/purchases')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        supplierId: supBId,
+        purchaseNumber: 'PO-REF-001',
+        status: 'received',
+        items: [{ productId, quantity: 2, unitPrice: 10000, gstRate: 18 }]
+      });
+    expect(poRes.status).toBe(201);
+    const purchaseId = poRes.body.data._id;
+    const purchaseItemId = poRes.body.data.items[0]._id;
+
+    const fullPayRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'payment',
+        partyType: 'Supplier',
+        partyId: supBId,
+        paymentNumber: 'PAY-REF-001',
+        amount: 23600,
+        paymentMode: 'bank_transfer',
+        allocations: [{ invoiceType: 'Purchase', invoiceId: purchaseId, allocatedAmount: 23600 }]
+      });
+    expect(fullPayRes.status).toBe(201);
+
+    // Return 1 unit (11,800) via Debit Note -> creates 11,800 refundable overpayment / supplier CR balance
+    const prRes = await request(app)
+      .post('/api/purchase-returns')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        purchaseId,
+        returnNumber: 'DN-REF-001',
+        reason: 'Defective piece',
+        items: [{ purchaseItemId, quantity: 1 }]
+      });
+    expect(prRes.status).toBe(201);
+    const returnId = prRes.body.data._id;
+
+    const [supListBefore, prListBefore, poListBefore, dashBefore] = await Promise.all([
+      request(app).get('/api/suppliers').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/purchase-returns').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/purchases').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/dashboard').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+
+    expect(supListBefore.body.data.find((s) => s._id === supAId).balance).toBe(0);
+    expect(supListBefore.body.data.find((s) => s._id === supBId).balance).toBe(-11800);
+    expect(prListBefore.body.data[0].refundableAmount).toBe(11800);
+    expect(prListBefore.body.data[0].refundedAmount).toBe(0);
+    expect(poListBefore.body.data[0].refundableAmount).toBe(11800);
+    expect(poListBefore.body.data[0].balanceAmount).toBe(0);
+    expect(dashBefore.body.data.metrics.totalPayables).toBe(0);
+
+    // Refund exceeding Debit Note refundable balance must fail
+    const overRefundRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'receipt',
+        partyType: 'Supplier',
+        partyId: supBId,
+        paymentNumber: 'REF-FAIL-001',
+        amount: 15000,
+        paymentMode: 'bank_transfer',
+        allocations: [{ invoiceType: 'PurchaseReturn', invoiceId: returnId, allocatedAmount: 15000 }]
+      });
+    expect(overRefundRes.status).toBe(400);
+
+    // Valid linked Supplier Refund against Debit Note settles balance back to 0
+    const refundRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'receipt',
+        partyType: 'Supplier',
+        partyId: supBId,
+        paymentNumber: 'REF-2026-001',
+        amount: 11800,
+        paymentMode: 'upi',
+        reference: 'DN-REF-001',
+        allocations: [{ invoiceType: 'PurchaseReturn', invoiceId: returnId, allocatedAmount: 11800 }]
+      });
+    expect(refundRes.status).toBe(201);
+    const refundId = refundRes.body.data._id;
+
+    const [supListAfter, prListAfter, poListAfter, payListAfter, dashAfter] = await Promise.all([
+      request(app).get('/api/suppliers').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/purchase-returns').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/purchases').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/payments').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/dashboard').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+
+    expect(supListAfter.body.data.find((s) => s._id === supBId).balance).toBe(0);
+    expect(prListAfter.body.data[0].refundedAmount).toBe(11800);
+    expect(prListAfter.body.data[0].refundableAmount).toBe(0);
+    expect(poListAfter.body.data[0].paidAmount).toBe(11800);
+    expect(poListAfter.body.data[0].refundableAmount).toBe(0);
+    expect(poListAfter.body.data[0].balanceAmount).toBe(0);
+    const refundPaymentRow = payListAfter.body.data.find((p) => p._id === refundId);
+    expect(refundPaymentRow.refNumber).toBe('DN-REF-001');
+    // Supplier refunds must not inflate Customer Receipts split on dashboard
+    expect(dashAfter.body.data.metrics.paymentModeSplit).toEqual([]);
+
+    // Cancelling the refund restores refundable balance; On-Account refund settles it back to 0
+    const cancelRefundRes = await request(app)
+      .patch(`/api/payments/${refundId}/cancel`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(cancelRefundRes.status).toBe(200);
+
+    const onAcctRefundRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'receipt',
+        partyType: 'Supplier',
+        partyId: supBId,
+        paymentNumber: 'REF-2026-002',
+        amount: 11800,
+        paymentMode: 'bank_transfer'
+      });
+    expect(onAcctRefundRes.status).toBe(201);
+
+    const [supFinalRes, dashFinalRes] = await Promise.all([
+      request(app).get('/api/suppliers').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/dashboard').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+    expect(supFinalRes.body.data.find((s) => s._id === supBId).balance).toBe(0);
+    expect(dashFinalRes.body.data.metrics.totalPayables).toBe(0);
+  }, 30000);
 });

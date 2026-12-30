@@ -22,7 +22,7 @@ const listSuppliers = asyncHandler(async (req, res) => {
   ]);
 
   const supplierIds = items.map((s) => s._id);
-  const [activePurchases, completedPayouts] = supplierIds.length > 0
+  const [activePurchases, completedPayments] = supplierIds.length > 0
     ? await Promise.all([
         Purchase.find({
           tenantId: req.tenantId,
@@ -33,15 +33,15 @@ const listSuppliers = asyncHandler(async (req, res) => {
           tenantId: req.tenantId,
           partyType: 'Supplier',
           partyId: { $in: supplierIds },
-          paymentType: 'payment',
+          paymentType: { $in: ['payment', 'receipt'] },
           status: 'completed'
         }).lean()
       ])
     : [[], []];
 
   const purchaseIds = activePurchases.map((p) => p._id);
-  const payoutIds = completedPayouts.map((p) => p._id);
-  const [purchaseReturns, purchaseAllocations, payoutAllocations] = await Promise.all([
+  const paymentIds = completedPayments.map((p) => p._id);
+  const [purchaseReturns, purchaseAllocations, paymentAllocations] = await Promise.all([
     purchaseIds.length > 0
       ? PurchaseReturn.find({
           tenantId: req.tenantId,
@@ -55,15 +55,34 @@ const listSuppliers = asyncHandler(async (req, res) => {
           invoiceId: { $in: purchaseIds }
         }).lean()
       : [],
-    payoutIds.length > 0
-      ? PaymentAllocation.find({ paymentId: { $in: payoutIds } }).lean()
+    paymentIds.length > 0
+      ? PaymentAllocation.find({ paymentId: { $in: paymentIds } }).lean()
       : []
   ]);
 
   const returnedByPoId = new Map();
+  const returnToPoId = new Map();
+  const purchaseReturnIds = [];
   for (const pr of purchaseReturns) {
     const key = String(pr.purchaseId);
     returnedByPoId.set(key, round2((returnedByPoId.get(key) || 0) + pr.grandTotal));
+    returnToPoId.set(String(pr._id), key);
+    purchaseReturnIds.push(pr._id);
+  }
+
+  const returnRefundAllocations = purchaseReturnIds.length > 0
+    ? await PaymentAllocation.find({
+        invoiceType: 'PurchaseReturn',
+        invoiceId: { $in: purchaseReturnIds }
+      }).lean()
+    : [];
+
+  const refundedByPoId = new Map();
+  for (const alloc of returnRefundAllocations) {
+    const poKey = returnToPoId.get(String(alloc.invoiceId));
+    if (poKey) {
+      refundedByPoId.set(poKey, round2((refundedByPoId.get(poKey) || 0) + alloc.allocatedAmount));
+    }
   }
 
   const allocatedByPoId = new Map();
@@ -72,40 +91,51 @@ const listSuppliers = asyncHandler(async (req, res) => {
     allocatedByPoId.set(key, round2((allocatedByPoId.get(key) || 0) + alloc.allocatedAmount));
   }
 
-  const allocatedByPayoutId = new Map();
-  for (const alloc of payoutAllocations) {
+  const allocatedByPaymentId = new Map();
+  for (const alloc of paymentAllocations) {
     const key = String(alloc.paymentId);
-    allocatedByPayoutId.set(key, round2((allocatedByPayoutId.get(key) || 0) + alloc.allocatedAmount));
+    allocatedByPaymentId.set(key, round2((allocatedByPaymentId.get(key) || 0) + alloc.allocatedAmount));
   }
 
   const unallocatedPaidBySupplierId = new Map();
-  for (const pay of completedPayouts) {
-    const unallocated = Math.max(0, round2(pay.amount - (allocatedByPayoutId.get(String(pay._id)) || 0)));
+  const unallocatedRefundsBySupplierId = new Map();
+  for (const pay of completedPayments) {
+    const unallocated = Math.max(0, round2(pay.amount - (allocatedByPaymentId.get(String(pay._id)) || 0)));
     if (unallocated > 0) {
       const supKey = String(pay.partyId);
-      unallocatedPaidBySupplierId.set(
-        supKey,
-        round2((unallocatedPaidBySupplierId.get(supKey) || 0) + unallocated)
-      );
+      if (pay.paymentType === 'receipt') {
+        unallocatedRefundsBySupplierId.set(
+          supKey,
+          round2((unallocatedRefundsBySupplierId.get(supKey) || 0) + unallocated)
+        );
+      } else {
+        unallocatedPaidBySupplierId.set(
+          supKey,
+          round2((unallocatedPaidBySupplierId.get(supKey) || 0) + unallocated)
+        );
+      }
     }
   }
 
   const dueBySupplierId = new Map();
   for (const po of activePurchases) {
-    const retAmt = returnedByPoId.get(String(po._id)) || 0;
-    const paidAmt = allocatedByPoId.get(String(po._id)) || 0;
-    const remaining = Math.max(0, round2(po.grandTotal - retAmt - paidAmt));
+    const poKey = String(po._id);
+    const retAmt = returnedByPoId.get(poKey) || 0;
+    const paidAmt = allocatedByPoId.get(poKey) || 0;
+    const refundedAmt = refundedByPoId.get(poKey) || 0;
+    const netPo = round2(po.grandTotal - retAmt - paidAmt + refundedAmt);
     const supKey = String(po.supplierId);
-    dueBySupplierId.set(supKey, round2((dueBySupplierId.get(supKey) || 0) + remaining));
+    dueBySupplierId.set(supKey, round2((dueBySupplierId.get(supKey) || 0) + netPo));
   }
 
   const enrichedItems = items.map((supplier) => {
     const supKey = String(supplier._id);
     const due = dueBySupplierId.get(supKey) || 0;
     const unallocatedPaid = unallocatedPaidBySupplierId.get(supKey) || 0;
+    const unallocatedRefunds = unallocatedRefundsBySupplierId.get(supKey) || 0;
     return {
       ...supplier,
-      balance: round2((Number(supplier.openingBalance) || 0) + due - unallocatedPaid)
+      balance: round2((Number(supplier.openingBalance) || 0) + due - unallocatedPaid + unallocatedRefunds)
     };
   });
 

@@ -201,8 +201,12 @@ export function AccountsPage() {
           ...pr,
           id: String(pr._id),
           purchaseId: String(pr.purchaseId?._id || pr.purchaseId || ''),
+          purchaseNumber: pr.purchaseNumber || pr.purchaseId?.purchaseNumber || '-',
+          supplierId: String(pr.supplierId || pr.purchaseId?.supplierId?._id || pr.purchaseId?.supplierId || ''),
           date: pr.returnDate ? String(pr.returnDate).slice(0, 10) : '',
           grandTotal: Number(pr.grandTotal || 0),
+          refundedAmount: Number(pr.refundedAmount || 0),
+          refundableAmount: Number(pr.refundableAmount || 0),
         }))
       );
 
@@ -232,11 +236,15 @@ export function AccountsPage() {
   );
 
   const customerReceipts = useMemo(
-    () => payments.filter((p) => p.paymentType === 'receipt'),
+    () => payments.filter((p) => p.paymentType === 'receipt' && p.partyType === 'Customer'),
     [payments]
   );
   const supplierPayouts = useMemo(
-    () => payments.filter((p) => p.paymentType === 'payment'),
+    () => payments.filter((p) => p.paymentType === 'payment' && p.partyType === 'Supplier'),
+    [payments]
+  );
+  const supplierRefunds = useMemo(
+    () => payments.filter((p) => p.paymentType === 'receipt' && p.partyType === 'Supplier'),
     [payments]
   );
 
@@ -246,6 +254,10 @@ export function AccountsPage() {
   );
   const totalPayable = useMemo(
     () => round2(supplierBalances.reduce((a, s) => a + Math.max(0, s.balance), 0)),
+    [supplierBalances]
+  );
+  const totalSupplierRefundable = useMemo(
+    () => round2(supplierBalances.reduce((a, s) => a + Math.max(0, -s.balance), 0)),
     [supplierBalances]
   );
   const totalReceived = useMemo(
@@ -266,18 +278,32 @@ export function AccountsPage() {
     setPayError('');
     const list = type === 'customer_receipt' ? customers : suppliers;
     const defaultParty = partyId || list[0]?.id || '';
-    const prefix = type === 'customer_receipt' ? 'REC/26-27/' : 'PAY/26-27/';
-    const existingList = type === 'customer_receipt' ? customerReceipts : supplierPayouts;
+    const prefix =
+      type === 'customer_receipt'
+        ? 'REC/26-27/'
+        : type === 'supplier_refund'
+          ? 'REF/26-27/'
+          : 'PAY/26-27/';
+    const existingList =
+      type === 'customer_receipt'
+        ? customerReceipts
+        : type === 'supplier_refund'
+          ? supplierRefunds
+          : supplierPayouts;
+    const matchingRefundDoc =
+      type === 'supplier_refund'
+        ? purchaseReturns.find((pr) => pr.supplierId === defaultParty && pr.refundableAmount > 0)
+        : null;
     setPayForm({
       type,
       paymentNumber: nextDocNumber(prefix, existingList, 'paymentNumber'),
       partyId: defaultParty,
-      refId: '',
+      refId: matchingRefundDoc ? matchingRefundDoc.id : '',
       date: todayISO(),
-      amount: '',
+      amount: matchingRefundDoc ? String(round2(matchingRefundDoc.refundableAmount)) : '',
       mode: type === 'customer_receipt' ? 'upi' : 'bank_transfer',
-      reference: '',
-      notes: '',
+      reference: matchingRefundDoc ? matchingRefundDoc.returnNumber : '',
+      notes: matchingRefundDoc ? `Supplier refund against ${matchingRefundDoc.returnNumber}` : '',
     });
     setPayModal({ type });
   };
@@ -300,6 +326,16 @@ export function AccountsPage() {
           allocatableMax: s.balanceAmount,
         }));
     }
+    if (payForm.type === 'supplier_refund') {
+      return purchaseReturns
+        .filter((pr) => pr.supplierId === payForm.partyId && pr.refundableAmount > 0)
+        .map((pr) => ({
+          id: pr.id,
+          label: `${pr.returnNumber} (${pr.purchaseNumber})`,
+          balance: pr.refundableAmount,
+          allocatableMax: pr.refundableAmount,
+        }));
+    }
     return purchases
       .filter(
         (p) =>
@@ -313,7 +349,7 @@ export function AccountsPage() {
         balance: p.balanceAmount,
         allocatableMax: Math.max(0, round2(p.grandTotal - p.paidAmount)),
       }));
-  }, [payModal, payForm.type, payForm.partyId, sales, purchases]);
+  }, [payModal, payForm.type, payForm.partyId, sales, purchases, purchaseReturns]);
 
   const handlePaySubmit = async (e) => {
     e.preventDefault();
@@ -333,13 +369,20 @@ export function AccountsPage() {
     }
 
     const isCustomer = payForm.type === 'customer_receipt';
+    const isSupplierRefund = payForm.type === 'supplier_refund';
     const allocations = [];
     if (payForm.refId) {
       const refDoc = openRefs.find((r) => r.id === payForm.refId);
+      if (isSupplierRefund && refDoc && amount > round2(refDoc.allocatableMax)) {
+        setPayError(
+          `Refund amount cannot exceed remaining Debit Note refundable balance (${formatINR(refDoc.allocatableMax)}).`
+        );
+        return;
+      }
       const allocAmt = refDoc ? round2(Math.min(amount, refDoc.allocatableMax)) : amount;
       if (allocAmt > 0) {
         allocations.push({
-          invoiceType: isCustomer ? 'Sales' : 'Purchase',
+          invoiceType: isCustomer ? 'Sales' : isSupplierRefund ? 'PurchaseReturn' : 'Purchase',
           invoiceId: payForm.refId,
           allocatedAmount: allocAmt,
         });
@@ -349,7 +392,7 @@ export function AccountsPage() {
     setPaySaving(true);
     try {
       await api.payments.create({
-        paymentType: isCustomer ? 'receipt' : 'payment',
+        paymentType: isCustomer || isSupplierRefund ? 'receipt' : 'payment',
         partyType: isCustomer ? 'Customer' : 'Supplier',
         partyId: payForm.partyId,
         paymentNumber: String(payForm.paymentNumber).trim().toUpperCase(),
@@ -361,7 +404,14 @@ export function AccountsPage() {
         status: 'completed',
         allocations,
       });
-      notify(isCustomer ? 'Customer receipt recorded.' : 'Supplier payment recorded.', 'success');
+      notify(
+        isCustomer
+          ? 'Customer receipt recorded.'
+          : isSupplierRefund
+            ? 'Supplier refund recorded.'
+            : 'Supplier payment recorded.',
+        'success'
+      );
       setPayModal(null);
       await loadAccountsData();
     } catch (err) {
@@ -546,6 +596,18 @@ export function AccountsPage() {
             credit: 0,
           })
         );
+
+      supplierRefunds
+        .filter((p) => p.status === 'completed' && p.partyId === ledgerPartyId)
+        .forEach((p) =>
+          rows.push({
+            id: `sref_${p.id}`,
+            date: p.date,
+            particular: `Refund Received ${p.paymentNumber} (${p.modeLabel}${p.refNumber !== 'On Account' ? ` · ${p.refNumber}` : ''})`,
+            debit: 0,
+            credit: p.amount,
+          })
+        );
     }
 
     rows.sort((a, b) => a.date.localeCompare(b.date));
@@ -565,6 +627,7 @@ export function AccountsPage() {
     purchases,
     purchaseReturns,
     supplierPayouts,
+    supplierRefunds,
   ]);
 
   const canCancelPayment = can('accounts', 'edit') || can('accounts', 'delete');
@@ -578,6 +641,7 @@ export function AccountsPage() {
           { key: 'balances', label: 'Outstanding Balances' },
           { key: 'receipts', label: 'Customer Receipts', count: customerReceipts.length },
           { key: 'payouts', label: 'Supplier Payments', count: supplierPayouts.length },
+          { key: 'refunds', label: 'Supplier Refunds', count: supplierRefunds.length },
           { key: 'expenses', label: 'Expenses', count: expenses.length },
           { key: 'ledger', label: 'Party Ledger' },
         ]}
@@ -727,9 +791,14 @@ export function AccountsPage() {
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
-              <h2 className="text-[15px] font-semibold text-slate-900">Supplier Payables</h2>
-              <span className="text-[13px] font-semibold text-amber-700 tabular-nums">{formatINR(totalPayable)}</span>
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/50">
+              <h2 className="text-[15px] font-semibold text-slate-900">Supplier Payables &amp; Refunds</h2>
+              <div className="flex items-center gap-2 text-[13px] font-semibold tabular-nums">
+                {totalSupplierRefundable > 0 && (
+                  <span className="text-emerald-700">Refund Due {formatINR(totalSupplierRefundable)}</span>
+                )}
+                <span className="text-amber-700">{formatINR(totalPayable)}</span>
+              </div>
             </div>
             <div className="divide-y divide-slate-100">
               {loading ? (
@@ -737,53 +806,68 @@ export function AccountsPage() {
                   <SkeletonBlock className="h-11 w-full rounded-lg" />
                   <SkeletonBlock className="h-11 w-full rounded-lg" />
                 </div>
-              ) : supplierBalances.filter((s) => s.balance > 0).length === 0 ? (
+              ) : supplierBalances.filter((s) => s.balance !== 0).length === 0 ? (
                 <div className="p-6 text-center text-[13.5px] text-slate-500">All supplier accounts are settled.</div>
               ) : (
                 supplierBalances
-                  .filter((s) => s.balance > 0)
-                  .map((s) => (
-                    <div key={s.id} className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors">
-                      <div className="min-w-0">
-                        <div className="text-[13.5px] font-medium text-slate-900 truncate">{s.name}</div>
-                        <div className="text-[12px] text-slate-500 truncate">
-                          {s.state || 'Store Supplier'}
-                          {s.paymentTerms ? ` · Terms: ${s.paymentTerms}` : ''}
+                  .filter((s) => s.balance !== 0)
+                  .map((s) => {
+                    const isRefundDue = s.balance < 0;
+                    return (
+                      <div key={s.id} className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/60 transition-colors">
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-medium text-slate-900 truncate">{s.name}</div>
+                          <div className="text-[12px] text-slate-500 truncate">
+                            {isRefundDue ? 'Overpaid / Debit Note refund due from supplier' : s.state || 'Store Supplier'}
+                            {!isRefundDue && s.paymentTerms ? ` · Terms: ${s.paymentTerms}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span
+                            className={`text-[14px] font-semibold tabular-nums ${
+                              isRefundDue ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {isRefundDue ? `${formatINR(Math.abs(s.balance))} CR` : formatINR(s.balance)}
+                          </span>
+                          {can('accounts', 'create') && (
+                            <button
+                              type="button"
+                              onClick={() => openPaymentModal(isRefundDue ? 'supplier_refund' : 'supplier_payment', s.id)}
+                              className={`px-2.5 py-1 text-[12.5px] font-semibold rounded-md cursor-pointer transition-colors ${
+                                isRefundDue
+                                  ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                                  : 'text-[#2563EB] bg-blue-50 hover:bg-blue-100'
+                              }`}
+                            >
+                              {isRefundDue ? 'Receive Refund' : 'Pay'}
+                            </button>
+                          )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <span className="text-[14px] font-semibold text-amber-700 tabular-nums">{formatINR(s.balance)}</span>
-                        {can('accounts', 'create') && (
-                          <button
-                            type="button"
-                            onClick={() => openPaymentModal('supplier_payment', s.id)}
-                            className="px-2.5 py-1 text-[12.5px] font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 rounded-md cursor-pointer transition-colors"
-                          >
-                            Pay
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
               )}
             </div>
           </div>
         </div>
       )}
 
-      {(tab === 'receipts' || tab === 'payouts') && (
+      {(tab === 'receipts' || tab === 'payouts' || tab === 'refunds') && (
         <DataTable
-          data={tab === 'receipts' ? customerReceipts : supplierPayouts}
+          data={tab === 'receipts' ? customerReceipts : tab === 'refunds' ? supplierRefunds : supplierPayouts}
           loading={loading}
           searchPlaceholder="Search payment no, party, linked doc, txn ref..."
           searchKeys={['paymentNumber', 'partyName', 'refNumber', 'modeLabel', 'reference', 'notes']}
-          emptyTitle={loading ? 'Loading payments...' : 'No payments recorded yet'}
+          emptyTitle={loading ? 'Loading payments...' : tab === 'refunds' ? 'No supplier refunds recorded yet' : 'No payments recorded yet'}
           emptyDescription={
             loading
               ? 'Fetching payment records from MongoDB.'
               : tab === 'receipts'
                 ? 'Click "+ Receive Payment" to record a customer receipt.'
-                : 'Click "Pay Supplier" to record a supplier payout.'
+                : tab === 'refunds'
+                  ? 'Receive a supplier refund against an overpaid Purchase Return (Debit Note) using "Receive Refund" or "+ Receive Payment".'
+                  : 'Click "Pay Supplier" to record a supplier payout.'
           }
           filters={[
             {
@@ -922,7 +1006,9 @@ export function AccountsPage() {
                 <div key={r.id} className="p-4 space-y-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="text-[13.5px] font-medium text-slate-900">{r.particular}</div>
-                    <div className="text-[13.5px] font-bold text-slate-900 shrink-0">{formatINR(r.balance)}</div>
+                    <div className="text-[13.5px] font-bold text-slate-900 shrink-0">
+                      {r.balance < 0 ? `${formatINR(Math.abs(r.balance))} CR` : formatINR(r.balance)}
+                    </div>
                   </div>
                   <div className="flex items-center justify-between text-[12px] text-slate-500">
                     <span>{r.date ? formatDate(r.date) : 'Opening'}</span>
@@ -960,7 +1046,9 @@ export function AccountsPage() {
                       <td className="px-4 py-3 text-slate-900">{r.particular}</td>
                       <td className="px-4 py-3 text-right">{r.debit > 0 ? formatINR(r.debit) : '—'}</td>
                       <td className="px-4 py-3 text-right">{r.credit > 0 ? formatINR(r.credit) : '—'}</td>
-                      <td className="px-4 py-3 text-right font-semibold text-slate-900">{formatINR(r.balance)}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-slate-900">
+                        {r.balance < 0 ? `${formatINR(Math.abs(r.balance))} CR` : formatINR(r.balance)}
+                      </td>
                     </tr>
                   ))
                 )}
@@ -976,7 +1064,13 @@ export function AccountsPage() {
         onClose={() => {
           if (!paySaving) setPayModal(null);
         }}
-        title={payForm.type === 'customer_receipt' ? 'Record Customer Receipt' : 'Record Supplier Payment'}
+        title={
+          payForm.type === 'customer_receipt'
+            ? 'Record Customer Receipt'
+            : payForm.type === 'supplier_refund'
+              ? 'Receive Supplier Refund'
+              : 'Record Supplier Payment'
+        }
         size="sm"
         footer={
           <>
@@ -992,9 +1086,11 @@ export function AccountsPage() {
               type="submit"
               form="pay-form"
               disabled={paySaving}
-              className="px-4 py-2 text-[13px] font-medium text-white bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60"
+              className={`px-4 py-2 text-[13px] font-medium text-white rounded-lg cursor-pointer disabled:opacity-60 ${
+                payForm.type === 'supplier_refund' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-[#1D4ED8]'
+              }`}
             >
-              {paySaving ? 'Saving...' : 'Save Payment'}
+              {paySaving ? 'Saving...' : payForm.type === 'supplier_refund' ? 'Save Refund' : 'Save Payment'}
             </button>
           </>
         }
@@ -1005,8 +1101,36 @@ export function AccountsPage() {
               {payError}
             </div>
           )}
+          {payForm.type !== 'supplier_payment' && (
+            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg border border-slate-200">
+              <button
+                type="button"
+                onClick={() => openPaymentModal('customer_receipt')}
+                className={`py-1.5 text-[12px] font-semibold rounded-md cursor-pointer transition-colors ${
+                  payForm.type === 'customer_receipt'
+                    ? 'bg-white text-[#1D4ED8] shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                From Customer
+              </button>
+              <button
+                type="button"
+                onClick={() => openPaymentModal('supplier_refund')}
+                className={`py-1.5 text-[12px] font-semibold rounded-md cursor-pointer transition-colors ${
+                  payForm.type === 'supplier_refund'
+                    ? 'bg-white text-emerald-700 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Supplier Refund
+              </button>
+            </div>
+          )}
           <div>
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">Voucher / Payment No. *</label>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">
+              {payForm.type === 'supplier_refund' ? 'Refund Receipt No. *' : 'Voucher / Payment No. *'}
+            </label>
             <input
               type="text"
               required
@@ -1021,7 +1145,21 @@ export function AccountsPage() {
             </label>
             <Select
               value={payForm.partyId || ''}
-              onChange={(e) => setPayForm({ ...payForm, partyId: e.target.value, refId: '' })}
+              onChange={(e) => {
+                const nextPartyId = e.target.value;
+                const matchedRefund =
+                  payForm.type === 'supplier_refund'
+                    ? purchaseReturns.find((pr) => pr.supplierId === nextPartyId && pr.refundableAmount > 0)
+                    : null;
+                setPayForm({
+                  ...payForm,
+                  partyId: nextPartyId,
+                  refId: matchedRefund ? matchedRefund.id : '',
+                  amount: matchedRefund ? String(round2(matchedRefund.refundableAmount)) : '',
+                  reference: matchedRefund ? matchedRefund.returnNumber : '',
+                  notes: matchedRefund ? `Supplier refund against ${matchedRefund.returnNumber}` : '',
+                });
+              }}
               className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
             >
               <option value="">-- Select Party --</option>
@@ -1031,7 +1169,11 @@ export function AccountsPage() {
             </Select>
           </div>
           <div>
-            <label className="block text-[12px] font-medium text-slate-700 mb-1">Link to Open Document (Optional)</label>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1">
+              {payForm.type === 'supplier_refund'
+                ? 'Link to Debit Note (Optional)'
+                : 'Link to Open Document (Optional)'}
+            </label>
             <Select
               value={payForm.refId || ''}
               onChange={(e) => {
@@ -1043,7 +1185,7 @@ export function AccountsPage() {
               <option value="">On Account / Unallocated</option>
               {openRefs.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.label} — Due {formatINR(r.balance)}
+                  {r.label} — {payForm.type === 'supplier_refund' ? 'Refund Due' : 'Due'} {formatINR(r.balance)}
                 </option>
               ))}
             </Select>

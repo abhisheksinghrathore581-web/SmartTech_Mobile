@@ -4,6 +4,7 @@ const Customer = require('../models/customer.model');
 const Supplier = require('../models/supplier.model');
 const Sales = require('../models/sales.model');
 const Purchase = require('../models/purchase.model');
+const PurchaseReturn = require('../models/purchaseReturn.model');
 const { runInTransaction } = require('../config/database.config');
 const { ApiError } = require('../utils/apiResponse.util');
 const { findTenantRecord, assertValidObjectId } = require('../utils/referenceValidator.util');
@@ -21,9 +22,9 @@ async function validateParty(tenantId, partyType, partyId, session = null) {
   throw new ApiError(400, 'partyType must be Customer or Supplier.');
 }
 
-async function allocateInsideTransaction(tenantId, payment, allocationData, session = null) {
-  if (payment.status !== 'completed') {
-    throw new ApiError(400, `Cannot allocate a payment with status "${payment.status}".`);
+async function validateAllocationTarget(tenantId, paymentMeta, allocationData, session = null) {
+  if ((paymentMeta.status || 'completed') !== 'completed') {
+    throw new ApiError(400, `Cannot allocate a payment with status "${paymentMeta.status}".`);
   }
 
   const { invoiceType, invoiceId } = allocationData;
@@ -33,29 +34,111 @@ async function allocateInsideTransaction(tenantId, payment, allocationData, sess
   }
 
   let invoice;
+  let parentPurchase = null;
   if (invoiceType === 'Sales') {
-    if (payment.partyType !== 'Customer') {
+    if (paymentMeta.partyType !== 'Customer') {
       throw new ApiError(400, 'Sales invoices can only be allocated from Customer payments.');
     }
     invoice = await findTenantRecord(Sales, invoiceId, tenantId, { label: 'Sales', session });
-    if (String(invoice.customerId) !== String(payment.partyId)) {
+    if (String(invoice.customerId) !== String(paymentMeta.partyId)) {
       throw new ApiError(400, 'Sales invoice customer does not match the payment party.');
     }
   } else if (invoiceType === 'Purchase') {
-    if (payment.partyType !== 'Supplier') {
+    if (paymentMeta.partyType !== 'Supplier') {
       throw new ApiError(400, 'Purchase invoices can only be allocated from Supplier payments.');
     }
     invoice = await findTenantRecord(Purchase, invoiceId, tenantId, { label: 'Purchase', session });
-    if (String(invoice.supplierId) !== String(payment.partyId)) {
+    if (String(invoice.supplierId) !== String(paymentMeta.partyId)) {
       throw new ApiError(400, 'Purchase invoice supplier does not match the payment party.');
     }
+  } else if (invoiceType === 'PurchaseReturn') {
+    if (paymentMeta.partyType !== 'Supplier' || paymentMeta.paymentType !== 'receipt') {
+      throw new ApiError(400, 'Purchase returns can only be allocated from Supplier refund receipts.');
+    }
+    invoice = await findTenantRecord(PurchaseReturn, invoiceId, tenantId, {
+      label: 'PurchaseReturn',
+      session
+    });
+    parentPurchase = await findTenantRecord(Purchase, invoice.purchaseId, tenantId, {
+      label: 'Purchase',
+      session
+    });
+    if (String(parentPurchase.supplierId) !== String(paymentMeta.partyId)) {
+      throw new ApiError(400, 'Debit Note supplier does not match the payment party.');
+    }
   } else {
-    throw new ApiError(400, 'invoiceType must be Sales or Purchase.');
+    throw new ApiError(400, 'invoiceType must be Sales, Purchase, or PurchaseReturn.');
   }
 
   if (invoice.status === 'cancelled') {
     throw new ApiError(400, `Cannot allocate payment to a cancelled ${invoiceType}.`);
   }
+
+  // Check remaining invoice / refundable balance
+  const existingInvoiceAllocs = await PaymentAllocation.find({ invoiceType, invoiceId: invoice._id })
+    .session(session || null)
+    .lean();
+  const invoiceAllocatedTotal = existingInvoiceAllocs.reduce((sum, a) => sum + a.allocatedAmount, 0);
+
+  let invoiceRemaining = 0;
+  if (invoiceType === 'Sales') {
+    invoiceRemaining = Number(invoice.balanceAmount.toFixed(2));
+  } else if (invoiceType === 'Purchase') {
+    const activeReturns = await PurchaseReturn.find({
+      tenantId,
+      purchaseId: invoice._id,
+      status: { $ne: 'cancelled' }
+    })
+      .session(session || null)
+      .lean();
+    const returnedTotal = activeReturns.reduce((sum, pr) => sum + (Number(pr.grandTotal) || 0), 0);
+    const netPayable = Math.max(0, Number((invoice.grandTotal - returnedTotal).toFixed(2)));
+    invoiceRemaining = Math.max(0, Number((netPayable - invoiceAllocatedTotal).toFixed(2)));
+  } else {
+    const activeReturns = await PurchaseReturn.find({
+      tenantId,
+      purchaseId: parentPurchase._id,
+      status: { $ne: 'cancelled' }
+    })
+      .session(session || null)
+      .lean();
+    const poReturnIds = activeReturns.map((pr) => pr._id);
+    const poReturnedTotal = activeReturns.reduce((sum, pr) => sum + (Number(pr.grandTotal) || 0), 0);
+    const [poPaidAllocs, poRefundAllocs] = await Promise.all([
+      PaymentAllocation.find({ invoiceType: 'Purchase', invoiceId: parentPurchase._id })
+        .session(session || null)
+        .lean(),
+      poReturnIds.length > 0
+        ? PaymentAllocation.find({ invoiceType: 'PurchaseReturn', invoiceId: { $in: poReturnIds } })
+            .session(session || null)
+            .lean()
+        : []
+    ]);
+    const poPaidTotal = poPaidAllocs.reduce((sum, a) => sum + a.allocatedAmount, 0);
+    const poRefundedTotal = poRefundAllocs.reduce((sum, a) => sum + a.allocatedAmount, 0);
+    const poNetPayable = Math.max(0, Number((parentPurchase.grandTotal - poReturnedTotal).toFixed(2)));
+    const poOverpaidRemaining = Math.max(0, Number((poPaidTotal - poNetPayable - poRefundedTotal).toFixed(2)));
+    const returnRemaining = Math.max(0, Number((invoice.grandTotal - invoiceAllocatedTotal).toFixed(2)));
+    invoiceRemaining = Math.min(returnRemaining, poOverpaidRemaining);
+  }
+
+  if (allocatedAmount > invoiceRemaining) {
+    throw new ApiError(
+      400,
+      `Allocation (${allocatedAmount}) exceeds remaining ${invoiceType} balance (${invoiceRemaining}).`
+    );
+  }
+
+  return { invoice, invoiceType, allocatedAmount };
+}
+
+async function allocateInsideTransaction(tenantId, payment, allocationData, session = null) {
+  const { invoice, invoiceType, allocatedAmount } = await validateAllocationTarget(
+    tenantId,
+    payment,
+    allocationData,
+    session
+  );
 
   // Check remaining unallocated amount on the payment
   const existingPaymentAllocs = await PaymentAllocation.find({ paymentId: payment._id })
@@ -68,23 +151,6 @@ async function allocateInsideTransaction(tenantId, payment, allocationData, sess
     throw new ApiError(
       400,
       `Allocation (${allocatedAmount}) exceeds remaining unallocated payment amount (${paymentRemaining}).`
-    );
-  }
-
-  // Check remaining invoice balance
-  const existingInvoiceAllocs = await PaymentAllocation.find({ invoiceType, invoiceId: invoice._id })
-    .session(session || null)
-    .lean();
-  const invoiceAllocatedTotal = existingInvoiceAllocs.reduce((sum, a) => sum + a.allocatedAmount, 0);
-
-  const invoiceRemaining = invoiceType === 'Sales'
-    ? Number(invoice.balanceAmount.toFixed(2))
-    : Number((invoice.grandTotal - invoiceAllocatedTotal).toFixed(2));
-
-  if (allocatedAmount > invoiceRemaining) {
-    throw new ApiError(
-      400,
-      `Allocation (${allocatedAmount}) exceeds remaining ${invoiceType} balance (${invoiceRemaining}).`
     );
   }
 
@@ -116,6 +182,28 @@ async function createPayment(tenantId, userId, data) {
   return runInTransaction(async (session) => {
     await validateParty(tenantId, data.partyType, data.partyId, session);
 
+    const status = data.status || 'completed';
+    const rawAllocations = Array.isArray(data.allocations) ? data.allocations : [];
+    if (rawAllocations.length > 0) {
+      let runningAllocated = 0;
+      const paymentMeta = {
+        status,
+        partyType: data.partyType,
+        partyId: data.partyId,
+        paymentType: data.paymentType
+      };
+      for (const alloc of rawAllocations) {
+        const { allocatedAmount } = await validateAllocationTarget(tenantId, paymentMeta, alloc, session);
+        runningAllocated = Number((runningAllocated + allocatedAmount).toFixed(2));
+        if (runningAllocated > Number(data.amount)) {
+          throw new ApiError(
+            400,
+            `Allocation (${runningAllocated}) exceeds payment amount (${data.amount}).`
+          );
+        }
+      }
+    }
+
     const [payment] = await Payment.create(
       [
         {
@@ -130,18 +218,16 @@ async function createPayment(tenantId, userId, data) {
           paymentMode: data.paymentMode,
           reference: data.reference || '',
           notes: data.notes || '',
-          status: data.status || 'completed'
+          status
         }
       ],
       { session }
     );
 
     const allocations = [];
-    if (Array.isArray(data.allocations) && data.allocations.length > 0) {
-      for (const alloc of data.allocations) {
-        const createdAlloc = await allocateInsideTransaction(tenantId, payment, alloc, session);
-        allocations.push(createdAlloc);
-      }
+    for (const alloc of rawAllocations) {
+      const createdAlloc = await allocateInsideTransaction(tenantId, payment, alloc, session);
+      allocations.push(createdAlloc);
     }
 
     await recordAuditLog({
@@ -285,7 +371,7 @@ async function listPayments(tenantId, query = {}) {
   const paymentIds = items.map((p) => p._id);
   const allocations = paymentIds.length > 0
     ? await PaymentAllocation.find({ paymentId: { $in: paymentIds } })
-        .populate('invoiceId', 'invoiceNumber purchaseNumber')
+        .populate('invoiceId', 'invoiceNumber purchaseNumber returnNumber')
         .lean()
     : [];
 
@@ -293,7 +379,7 @@ async function listPayments(tenantId, query = {}) {
   for (const alloc of allocations) {
     const key = String(alloc.paymentId);
     if (!allocsByPaymentId.has(key)) allocsByPaymentId.set(key, []);
-    const docNum = alloc.invoiceId?.invoiceNumber || alloc.invoiceId?.purchaseNumber || '';
+    const docNum = alloc.invoiceId?.invoiceNumber || alloc.invoiceId?.purchaseNumber || alloc.invoiceId?.returnNumber || '';
     allocsByPaymentId.get(key).push({
       _id: alloc._id,
       invoiceType: alloc.invoiceType,
