@@ -187,7 +187,10 @@ export function StaffPage() {
   }, [staffList, usersList, roleMap]);
 
   const nonOwnerDefaultRole = useMemo(
-    () => roles.find((r) => r.name !== 'Owner') || roles[0],
+    () =>
+      roles.find((r) => r.isActive !== false && r.name !== 'Owner') ||
+      roles.find((r) => r.isActive !== false) ||
+      roles[0],
     [roles]
   );
 
@@ -200,7 +203,7 @@ export function StaffPage() {
       email: '',
       password: '',
       phone: '',
-      designation: nonOwnerDefaultRole?.name || 'Cashier',
+      designation: nonOwnerDefaultRole?.name || '',
       roleId: nonOwnerDefaultRole ? String(nonOwnerDefaultRole._id) : '',
       isActive: true,
       joinedDate: todayISO(),
@@ -210,6 +213,7 @@ export function StaffPage() {
   };
 
   const openEdit = (row) => {
+    const resolvedRoleId = row.roleId || (nonOwnerDefaultRole ? String(nonOwnerDefaultRole._id) : '');
     setEditing(row);
     setShowPassword(false);
     setFormError('');
@@ -217,7 +221,8 @@ export function StaffPage() {
       ...row,
       password: '',
       joinedDate: row.joinedDate || todayISO(),
-      roleId: row.roleId || (nonOwnerDefaultRole ? String(nonOwnerDefaultRole._id) : ''),
+      roleId: resolvedRoleId,
+      designation: row.designation || roleMap.get(resolvedRoleId)?.name || '',
     });
     setModalOpen(true);
   };
@@ -1019,12 +1024,13 @@ export function StaffPage() {
                 <Select
                   value={form.roleId || ''}
                   onChange={(e) => {
-                    const selectedRole = roleMap.get(e.target.value);
-                    setForm({
-                      ...form,
-                      roleId: e.target.value,
-                      designation: form.designation || selectedRole?.name || '',
-                    });
+                    const nextRoleId = e.target.value;
+                    const selectedRole = roleMap.get(nextRoleId);
+                    setForm((prev) => ({
+                      ...prev,
+                      roleId: nextRoleId,
+                      designation: selectedRole?.name || '',
+                    }));
                   }}
                   className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
