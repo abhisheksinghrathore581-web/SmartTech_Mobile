@@ -18,7 +18,7 @@ const createPaymentValidator = [
   body('notes').optional().trim().isString(),
   body('status').optional().isIn(['pending', 'completed', 'cancelled']).withMessage('Invalid payment status.'),
   body('allocations').optional().isArray().withMessage('allocations must be an array.'),
-  body('allocations.*.invoiceType').optional().isIn(['Sales', 'Purchase', 'PurchaseReturn', 'ServiceJob']).withMessage('invoiceType must be Sales, Purchase, PurchaseReturn, or ServiceJob.'),
+  body('allocations.*.invoiceType').optional().isIn(['Sales', 'SalesReturn', 'Purchase', 'PurchaseReturn', 'ServiceJob']).withMessage('invoiceType must be Sales, SalesReturn, Purchase, PurchaseReturn, or ServiceJob.'),
   body('allocations.*.invoiceId').optional().isMongoId().withMessage('Valid invoiceId is required.'),
   body('allocations.*.allocatedAmount').optional().isFloat({ gt: 0 }).withMessage('allocatedAmount must be greater than 0.')
 ];

@@ -27,6 +27,8 @@ const VARIANT_MAP = {
   low_stock: { pill: 'bg-amber-50 text-amber-800 border-amber-200/80', dot: 'bg-amber-500' },
   returned: { pill: 'bg-amber-50 text-amber-800 border-amber-200/80', dot: 'bg-amber-500' },
   returned_to_supplier: { pill: 'bg-amber-50 text-amber-800 border-amber-200/80', dot: 'bg-amber-500' },
+  'refund due': { pill: 'bg-amber-50 text-amber-800 border-amber-200/80', dot: 'bg-amber-500' },
+  refund_due: { pill: 'bg-amber-50 text-amber-800 border-amber-200/80', dot: 'bg-amber-500' },
   pending: { pill: 'bg-amber-50 text-amber-800 border-amber-200/80', dot: 'bg-amber-500' },
 
   // Neutral

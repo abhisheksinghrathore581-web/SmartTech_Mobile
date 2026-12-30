@@ -11,6 +11,8 @@ import {
   CheckCircle2,
   UserPlus,
   RefreshCw,
+  ArrowUpRight,
+  Wallet,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
@@ -168,7 +170,7 @@ function mapSaleDetailToPreview(sale, shopSettings) {
 }
 
 export function SalesPage() {
-  const { state: erpState, moduleSubIntent, clearIntent, can, hasPermission, requestConfirm, notify } = useERP();
+  const { state: erpState, currentUser, moduleSubIntent, clearIntent, can, hasPermission, refreshDashboard, requestConfirm, notify } = useERP();
 
   const canReadSales = hasPermission('sales', 'read');
   const canCreateSales = hasPermission('sales', 'create');
@@ -183,6 +185,8 @@ export function SalesPage() {
   const canReadTenant = hasPermission('tenant', 'read');
   const canReadTenantSetting = hasPermission('tenant_setting', 'read');
   const canCreatePayment = hasPermission('payment', 'create');
+  const canReadPayments = hasPermission('payment', 'read');
+  const canReadDashboard = hasPermission('dashboard', 'read');
 
   const [tab, setTab] = useState('invoices');
   const [sales, setSales] = useState([]);
@@ -212,6 +216,25 @@ export function SalesPage() {
     reason: '',
     selectedImeis: {},
     qtyMap: {},
+    refundNow: true,
+    refundAmount: '',
+    refundAmountTouched: false,
+    refundPaymentMode: 'upi',
+    refundReference: '',
+  });
+
+  const [refundModalOpen, setRefundModalOpen] = useState(false);
+  const [refundError, setRefundError] = useState('');
+  const [refundSaving, setRefundSaving] = useState(false);
+  const [refundForm, setRefundForm] = useState({
+    paymentNumber: '',
+    customerId: '',
+    salesReturnId: '',
+    date: todayISO(),
+    amount: '',
+    paymentMode: 'upi',
+    reference: '',
+    notes: '',
   });
 
   const [quickCustOpen, setQuickCustOpen] = useState(false);
@@ -308,6 +331,8 @@ export function SalesPage() {
           grandTotal: Number(s.grandTotal || 0),
           paidAmount: Number(s.paidAmount || 0),
           returnedAmount: Number(s.returnedAmount || 0),
+          refundedAmount: Number(s.refundedAmount || 0),
+          refundableAmount: Number(s.refundableAmount || 0),
           netBalanceAmount: Number(s.netBalanceAmount ?? s.balanceAmount ?? 0),
           payLabel: s.payLabel || 'Unpaid',
           paymentMode: s.paymentMode || null,
@@ -318,10 +343,14 @@ export function SalesPage() {
         returnRows.map((sr) => ({
           ...sr,
           id: String(sr._id),
+          salesId: String(sr.salesId?._id || sr.salesId || ''),
           invoiceNumber: sr.invoiceNumber || sr.salesId?.invoiceNumber || '-',
+          customerId: String(sr.customerId || sr.salesId?.customerId?._id || sr.salesId?.customerId || ''),
           customerName: sr.customerName || sr.salesId?.customerId?.name || '-',
           date: sr.returnDate ? String(sr.returnDate).slice(0, 10) : '',
           grandTotal: Number(sr.grandTotal || 0),
+          refundedAmount: Number(sr.refundedAmount || 0),
+          refundableAmount: Number(sr.refundableAmount || 0),
         }))
       );
 
@@ -998,11 +1027,42 @@ export function SalesPage() {
         reason: 'Customer return / Credit Note',
         selectedImeis: {},
         qtyMap: {},
+        refundNow: true,
+        refundAmount: '',
+        refundAmountTouched: false,
+        refundPaymentMode: 'upi',
+        refundReference: '',
       });
     } catch (err) {
       notify(extractApiError(err, 'Failed to load invoice items for return.'), 'error');
     }
   };
+
+  const returnLivePreview = useMemo(() => {
+    if (!returnInv) {
+      return { subtotal: 0, tax: 0, total: 0, maxRefundable: 0 };
+    }
+    let subtotal = 0;
+    let tax = 0;
+    for (const it of returnInv.items || []) {
+      const salesItemId = String(it._id);
+      const trackImei = Boolean(it.productId?.trackImei);
+      const qty = trackImei
+        ? (returnForm.selectedImeis[salesItemId] || []).filter(Boolean).length
+        : Math.max(0, parseInt(returnForm.qtyMap[salesItemId], 10) || 0);
+      if (qty <= 0) continue;
+      const lineTaxable = round2(qty * (Number(it.unitPrice) || 0));
+      const lineTax = round2((lineTaxable * (Number(it.gstRate) || 0)) / 100);
+      subtotal = round2(subtotal + lineTaxable);
+      tax = round2(tax + lineTax);
+    }
+    const total = round2(subtotal + tax);
+    const alreadyReturned = Number(returnInv.returnedAmount) || 0;
+    const netDueAfter = Math.max(0, round2((Number(returnInv.grandTotal) || 0) - alreadyReturned - total));
+    const alreadyPaidNet = Math.max(0, Number(returnInv.paidAmount) || 0);
+    const maxRefundable = round2(Math.min(total, Math.max(0, alreadyPaidNet - netDueAfter)));
+    return { subtotal, tax, total, maxRefundable };
+  }, [returnInv, returnForm.selectedImeis, returnForm.qtyMap]);
 
   const handleReturnSubmit = async (e) => {
     e.preventDefault();
@@ -1047,22 +1107,194 @@ export function SalesPage() {
       return;
     }
 
+    let refundAmount = 0;
+    if (returnForm.refundNow && canCreatePayment && returnLivePreview.maxRefundable > 0) {
+      refundAmount =
+        !returnForm.refundAmountTouched && returnForm.refundAmount === ''
+          ? returnLivePreview.maxRefundable
+          : round2(Number(returnForm.refundAmount) || 0);
+      if (refundAmount < 0) {
+        setReturnError('Refund amount cannot be negative.');
+        return;
+      }
+      if (refundAmount > returnLivePreview.maxRefundable) {
+        setReturnError(
+          `Refund amount cannot exceed maximum refundable balance (${formatINR(returnLivePreview.maxRefundable)}).`
+        );
+        return;
+      }
+    }
+
+    const payload = {
+      salesId: String(returnInv._id),
+      returnNumber: String(returnForm.returnNumber).trim().toUpperCase(),
+      returnDate: returnForm.date || todayISO(),
+      reason: String(returnForm.reason).trim(),
+      items,
+    };
+
+    if (refundAmount > 0) {
+      payload.refundAmount = refundAmount;
+      payload.refundPaymentMode = returnForm.refundPaymentMode || 'upi';
+      if (String(returnForm.refundReference || '').trim()) {
+        payload.refundReference = String(returnForm.refundReference).trim();
+      }
+    }
+
     setReturnSaving(true);
     try {
-      await api.salesReturns.create({
-        salesId: String(returnInv._id),
-        returnNumber: String(returnForm.returnNumber).trim().toUpperCase(),
-        returnDate: returnForm.date || todayISO(),
-        reason: String(returnForm.reason).trim(),
-        items,
-      });
-      notify('Sales return (Credit Note) recorded.', 'success');
+      await api.salesReturns.create(payload);
+      notify(
+        refundAmount > 0
+          ? `Credit Note issued & ${formatINR(refundAmount)} refund paid to customer.`
+          : 'Sales return (Credit Note) recorded.',
+        'success'
+      );
       setReturnInv(null);
       await loadSalesData();
+      if (canReadDashboard) refreshDashboard();
     } catch (err) {
       setReturnError(extractApiError(err, 'Failed to record sales return.'));
     } finally {
       setReturnSaving(false);
+    }
+  };
+
+  const refundableSummary = useMemo(() => {
+    const openReturns = salesReturns.filter((sr) => sr.refundableAmount > 0);
+    return {
+      count: openReturns.length,
+      total: round2(openReturns.reduce((s, sr) => s + sr.refundableAmount, 0)),
+    };
+  }, [salesReturns]);
+
+  const openRefundModal = useCallback(
+    async ({ creditNote = null, sale = null } = {}) => {
+      setRefundError('');
+      let generatedVoucher = `CREF-${Date.now().toString().slice(-6)}`;
+      if (canReadPayments) {
+        try {
+          const existingPayments = await fetchAllPages(api.payments, { paymentType: 'payment' });
+          const nextNum = nextDocNumber('CREF/26-27/', existingPayments, 'paymentNumber');
+          const used = new Set(existingPayments.map((p) => String(p.paymentNumber || '').toUpperCase()));
+          if (!used.has(nextNum.toUpperCase())) {
+            generatedVoucher = nextNum;
+          }
+        } catch {
+          // keep fallback voucher number
+        }
+      }
+
+      const fallbackReturn =
+        creditNote ||
+        (sale ? salesReturns.find((sr) => sr.salesId === sale.id && sr.refundableAmount > 0) : null) ||
+        salesReturns.find((sr) => sr.refundableAmount > 0) ||
+        null;
+
+      const resolvedCustomerId =
+        fallbackReturn?.customerId || sale?.customerId || customers[0]?.id || '';
+      const initialAmt =
+        fallbackReturn && fallbackReturn.refundableAmount > 0
+          ? String(round2(fallbackReturn.refundableAmount))
+          : sale && sale.refundableAmount > 0
+            ? String(round2(sale.refundableAmount))
+            : '';
+
+      setRefundForm({
+        paymentNumber: generatedVoucher,
+        customerId: resolvedCustomerId,
+        salesReturnId: fallbackReturn?.id || '',
+        date: todayISO(),
+        amount: initialAmt,
+        paymentMode: 'upi',
+        reference: fallbackReturn?.returnNumber || sale?.invoiceNumber || '',
+        notes: fallbackReturn?.returnNumber
+          ? `Customer refund against ${fallbackReturn.returnNumber}`
+          : '',
+      });
+      setRefundModalOpen(true);
+    },
+    [canReadPayments, salesReturns, customers]
+  );
+
+  const openRefundableReturnsForCustomer = useMemo(() => {
+    if (!refundForm.customerId) return [];
+    return salesReturns.filter(
+      (sr) => sr.customerId === refundForm.customerId && sr.refundableAmount > 0
+    );
+  }, [salesReturns, refundForm.customerId]);
+
+  const selectedRefundReturn = useMemo(
+    () => openRefundableReturnsForCustomer.find((sr) => sr.id === refundForm.salesReturnId) || null,
+    [openRefundableReturnsForCustomer, refundForm.salesReturnId]
+  );
+
+  const handleRefundCustomerSubmit = async (e) => {
+    e.preventDefault();
+    setRefundError('');
+
+    const voucher = String(refundForm.paymentNumber || '').trim().toUpperCase();
+    const amount = round2(Number(refundForm.amount) || 0);
+
+    if (!refundForm.customerId) {
+      setRefundError('Select a customer.');
+      return;
+    }
+    if (!voucher) {
+      setRefundError('Voucher / Payment number is required.');
+      return;
+    }
+    if (amount <= 0) {
+      setRefundError('Enter a refund amount greater than zero.');
+      return;
+    }
+    if (selectedRefundReturn && amount > round2(selectedRefundReturn.refundableAmount)) {
+      setRefundError(
+        `Refund amount cannot exceed remaining Credit Note refundable balance (${formatINR(selectedRefundReturn.refundableAmount)}).`
+      );
+      return;
+    }
+
+    const allocations = [];
+    if (selectedRefundReturn) {
+      const allocAmount = round2(Math.min(amount, selectedRefundReturn.refundableAmount));
+      if (allocAmount > 0) {
+        allocations.push({
+          invoiceType: 'SalesReturn',
+          invoiceId: selectedRefundReturn.id,
+          allocatedAmount: allocAmount,
+        });
+      }
+    }
+
+    setRefundSaving(true);
+    try {
+      await api.payments.create({
+        paymentType: 'payment',
+        partyType: 'Customer',
+        partyId: refundForm.customerId,
+        paymentNumber: voucher,
+        paymentDate: refundForm.date || todayISO(),
+        amount,
+        paymentMode: refundForm.paymentMode || 'upi',
+        reference: String(refundForm.reference || '').trim(),
+        notes: String(refundForm.notes || '').trim(),
+        status: 'completed',
+        allocations,
+      });
+      notify(
+        selectedRefundReturn
+          ? `Recorded ${formatINR(amount)} customer refund for ${selectedRefundReturn.returnNumber}.`
+          : `Recorded ${formatINR(amount)} customer refund.`,
+        'success'
+      );
+      setRefundModalOpen(false);
+      await loadSalesData();
+      if (canReadDashboard) refreshDashboard();
+    } catch (err) {
+      setRefundError(extractApiError(err, 'Failed to record customer refund.'));
+    } finally {
+      setRefundSaving(false);
     }
   };
 
@@ -1114,6 +1346,21 @@ export function SalesPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
+            {tab !== 'pos' && canCreatePayment && refundableSummary.total > 0 && (
+              <button
+                type="button"
+                onClick={() => openRefundModal()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-[13px] font-semibold text-amber-800 bg-amber-50/80 border border-amber-200 hover:bg-amber-100/70 rounded-lg shadow-2xs cursor-pointer transition-all"
+              >
+                <ArrowUpRight className="w-4 h-4 text-amber-700" />
+                <span>Pay Refund</span>
+                {refundableSummary.count > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold bg-amber-600 text-white tabular-nums">
+                    {refundableSummary.count}
+                  </span>
+                )}
+              </button>
+            )}
             {tab !== 'pos' && canCreateSales && (
               <button
                 type="button"
@@ -1229,6 +1476,8 @@ export function SalesPage() {
               render: (r) =>
                 r.netBalanceAmount > 0 ? (
                   <span className="font-semibold text-red-700">{formatINR(r.netBalanceAmount)}</span>
+                ) : r.refundableAmount > 0 ? (
+                  <span className="font-semibold text-emerald-700">{formatINR(r.refundableAmount)} CR</span>
                 ) : (
                   '—'
                 ),
@@ -1241,6 +1490,17 @@ export function SalesPage() {
               align: 'right',
               render: (r) => (
                 <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                  {r.refundableAmount > 0 && canCreatePayment && (
+                    <button
+                      type="button"
+                      onClick={() => openRefundModal({ sale: r })}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200/80 rounded-md cursor-pointer transition-colors"
+                      title="Issue refund to customer"
+                    >
+                      <ArrowUpRight className="w-3 h-3" />
+                      <span>Refund</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openInvoicePreviewById(r.id)}
@@ -1775,7 +2035,40 @@ export function SalesPage() {
               align: 'right',
               render: (r) => <span className="font-medium text-slate-900">{formatINR(r.grandTotal)}</span>,
             },
-          ]}
+            {
+              key: 'refundedAmount',
+              label: 'Refunded',
+              align: 'right',
+              render: (r) =>
+                r.refundedAmount > 0 ? (
+                  <span className="font-medium text-emerald-700">{formatINR(r.refundedAmount)}</span>
+                ) : r.refundableAmount > 0 ? (
+                  <span className="text-[12px] font-semibold text-amber-700">Due {formatINR(r.refundableAmount)}</span>
+                ) : (
+                  <span className="text-slate-400">Adjusted in Bill</span>
+                ),
+            },
+            canCreatePayment && {
+              key: 'actions',
+              label: 'Actions',
+              sortable: false,
+              align: 'right',
+              render: (r) =>
+                r.refundableAmount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => openRefundModal({ creditNote: r })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200/80 rounded-md cursor-pointer transition-colors"
+                    title="Pay customer refund for this Credit Note"
+                  >
+                    <ArrowUpRight className="w-3 h-3" />
+                    <span>Pay Refund</span>
+                  </button>
+                ) : (
+                  <span className="text-slate-400">—</span>
+                ),
+            },
+          ].filter(Boolean)}
         />
       )}
 
@@ -2007,8 +2300,302 @@ export function SalesPage() {
                 );
               })}
             </div>
+
+            {returnLivePreview.total > 0 && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 flex items-center justify-between text-[13px] tabular-nums">
+                <span className="text-slate-600 font-medium">Credit Note Value (Incl. GST)</span>
+                <span className="font-semibold text-slate-900">{formatINR(returnLivePreview.total)}</span>
+              </div>
+            )}
+
+            {returnLivePreview.maxRefundable > 0 && canCreatePayment && (
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-3.5 space-y-3">
+                <label className="flex items-center gap-2 text-[13px] font-semibold text-emerald-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(returnForm.refundNow)}
+                    onChange={(e) => setReturnForm({ ...returnForm, refundNow: e.target.checked })}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>
+                    Issue refund to customer now (Max: {formatINR(returnLivePreview.maxRefundable)})
+                  </span>
+                </label>
+
+                {returnForm.refundNow ? (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11.5px] font-medium text-slate-700 mb-1">
+                          Refund Amount (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={returnLivePreview.maxRefundable}
+                          step="0.01"
+                          value={
+                            !returnForm.refundAmountTouched && returnForm.refundAmount === ''
+                              ? String(returnLivePreview.maxRefundable)
+                              : returnForm.refundAmount
+                          }
+                          onChange={(e) =>
+                            setReturnForm({
+                              ...returnForm,
+                              refundAmount: e.target.value,
+                              refundAmountTouched: true,
+                            })
+                          }
+                          className="w-full h-9 px-3 text-[13px] font-semibold bg-white border border-slate-300 rounded-lg tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11.5px] font-medium text-slate-700 mb-1">
+                          Refund Mode
+                        </label>
+                        <Select
+                          value={returnForm.refundPaymentMode}
+                          onChange={(e) => setReturnForm({ ...returnForm, refundPaymentMode: e.target.value })}
+                          className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
+                        >
+                          {PAYMENT_MODES.map((m) => (
+                            <option key={m.value} value={m.value}>{m.label}</option>
+                          ))}
+                        </Select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11.5px] font-medium text-slate-700 mb-1">
+                        Refund Reference / UTR (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={returnForm.refundReference}
+                        onChange={(e) => setReturnForm({ ...returnForm, refundReference: e.target.value })}
+                        placeholder="UPI ref / Cash voucher"
+                        className="w-full h-8.5 px-3 text-[12.5px] font-mono bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[12px] text-amber-800">
+                    Unpaid refund will stay tracked as Refund Due on this Credit Note and Customer Account until paid via &quot;Pay Refund&quot;.
+                  </p>
+                )}
+              </div>
+            )}
           </form>
         )}
+      </Modal>
+
+      {/* Pay Customer Refund Modal */}
+      <Modal
+        open={refundModalOpen}
+        onClose={() => {
+          if (!refundSaving) setRefundModalOpen(false);
+        }}
+        title="Pay Customer Refund"
+        subtitle="Record money paid back to a customer against an overpaid Sales Return (Credit Note)."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setRefundModalOpen(false)}
+              disabled={refundSaving}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="sales-refund-form"
+              disabled={refundSaving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-[13.5px] font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer disabled:opacity-60 transition-colors"
+            >
+              <ArrowUpRight className="w-4 h-4" />
+              {refundSaving ? 'Saving...' : 'Pay Refund'}
+            </button>
+          </>
+        }
+      >
+        <form id="sales-refund-form" onSubmit={handleRefundCustomerSubmit} className="space-y-3.5">
+          {refundError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {refundError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Refund Voucher No. *</label>
+              <input
+                type="text"
+                required
+                value={refundForm.paymentNumber}
+                onChange={(e) => setRefundForm({ ...refundForm, paymentNumber: e.target.value.toUpperCase() })}
+                className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Refund Date *</label>
+              <input
+                type="date"
+                required
+                value={refundForm.date}
+                onChange={(e) => setRefundForm({ ...refundForm, date: e.target.value })}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Customer *</label>
+              <Select
+                value={refundForm.customerId}
+                onChange={(e) => {
+                  const nextCustomerId = e.target.value;
+                  const matchingReturn = salesReturns.find(
+                    (sr) => sr.customerId === nextCustomerId && sr.refundableAmount > 0
+                  );
+                  setRefundForm((prev) => ({
+                    ...prev,
+                    customerId: nextCustomerId,
+                    salesReturnId: matchingReturn ? matchingReturn.id : '',
+                    amount: matchingReturn ? String(round2(matchingReturn.refundableAmount)) : '',
+                    reference: matchingReturn ? matchingReturn.returnNumber : '',
+                    notes: matchingReturn ? `Customer refund against ${matchingReturn.returnNumber}` : '',
+                  }));
+                }}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">-- Select Customer --</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Link to Credit Note</label>
+              <Select
+                value={refundForm.salesReturnId}
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  const chosen = openRefundableReturnsForCustomer.find((r) => r.id === chosenId) || null;
+                  setRefundForm((prev) => ({
+                    ...prev,
+                    salesReturnId: chosenId,
+                    amount: chosen ? String(round2(chosen.refundableAmount)) : prev.amount,
+                    reference: chosen ? chosen.returnNumber : prev.reference,
+                    notes: chosen ? `Customer refund against ${chosen.returnNumber}` : prev.notes,
+                  }));
+                }}
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">On Account (General Refund)</option>
+                {openRefundableReturnsForCustomer.map((sr) => (
+                  <option key={sr.id} value={sr.id}>
+                    {sr.returnNumber} ({sr.invoiceNumber}) — Refundable {formatINR(sr.refundableAmount)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {selectedRefundReturn && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 grid grid-cols-3 gap-2 text-[12px] tabular-nums">
+              <div>
+                <div className="text-slate-500">Credit Value</div>
+                <div className="font-semibold text-slate-900">{formatINR(selectedRefundReturn.grandTotal)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Already Refunded</div>
+                <div className="font-semibold text-slate-700">{formatINR(selectedRefundReturn.refundedAmount)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">Refundable Balance</div>
+                <div className="font-semibold text-amber-800">{formatINR(selectedRefundReturn.refundableAmount)}</div>
+              </div>
+            </div>
+          )}
+
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-[12px] font-medium text-slate-700">Refund Amount (₹) *</label>
+              {selectedRefundReturn && selectedRefundReturn.refundableAmount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRefundForm((prev) => ({ ...prev, amount: String(round2(selectedRefundReturn.refundableAmount)) }))
+                  }
+                  className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 cursor-pointer transition-colors"
+                >
+                  Full Refund
+                </button>
+              )}
+            </div>
+            <input
+              type="number"
+              required
+              min="0.01"
+              step="0.01"
+              max={selectedRefundReturn ? round2(selectedRefundReturn.refundableAmount) : undefined}
+              value={refundForm.amount}
+              onChange={(e) => setRefundForm({ ...refundForm, amount: e.target.value })}
+              placeholder="0.00"
+              className="w-full h-10 px-3 text-[14px] font-semibold border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-100 focus:border-amber-600"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[12px] font-medium text-slate-700 mb-1.5">Payment Mode *</label>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {PAYMENT_MODES.map((m) => {
+                const active = refundForm.paymentMode === m.value;
+                return (
+                  <button
+                    key={m.value}
+                    type="button"
+                    onClick={() => setRefundForm({ ...refundForm, paymentMode: m.value })}
+                    className={`min-h-[36px] px-2.5 py-1.5 rounded-lg text-[12px] font-medium border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Reference / UTR / Note No.</label>
+              <input
+                type="text"
+                value={refundForm.reference}
+                onChange={(e) => setRefundForm({ ...refundForm, reference: e.target.value })}
+                placeholder="Credit Note / UTR"
+                className="w-full h-9.5 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Notes</label>
+              <input
+                type="text"
+                value={refundForm.notes}
+                onChange={(e) => setRefundForm({ ...refundForm, notes: e.target.value })}
+                placeholder="Customer refund note"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+        </form>
       </Modal>
 
       {/* A4 Invoice Preview Modal */}

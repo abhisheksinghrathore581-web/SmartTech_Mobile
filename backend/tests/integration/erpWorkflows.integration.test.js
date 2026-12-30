@@ -1524,4 +1524,190 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(dashAfterCancelRes.body.data.metrics.netSales).toBe(82600);
     expect(dashAfterCancelRes.body.data.metrics.netProfit).toBe(10000);
   }, 30000);
+
+  test('sales return supports immediate refund, deferred refund due tracking, Pay Refund, and payment cancel reversal', async () => {
+    const { ownerToken } = await setupAuthenticatedOwner();
+
+    const [brandRes, catRes, supRes, custRes] = await Promise.all([
+      request(app).post('/api/brands').set('Authorization', `Bearer ${ownerToken}`).send({ name: 'Apple' }),
+      request(app)
+        .post('/api/categories')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'AirPods', type: 'accessory', defaultGst: 18, trackImei: false }),
+      request(app)
+        .post('/api/suppliers')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Apple Access Dist', phone: '9876500111' }),
+      request(app)
+        .post('/api/customers')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ name: 'Amit Verma', phone: '9123456780', customerType: 'retail' })
+    ]);
+    expect(brandRes.status).toBe(201);
+    expect(catRes.status).toBe(201);
+    const supId = supRes.body.data._id;
+    const custId = custRes.body.data._id;
+
+    const prodRes = await request(app)
+      .post('/api/products')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        brandId: brandRes.body.data._id,
+        categoryId: catRes.body.data._id,
+        name: 'Apple AirPods Pro',
+        sku: 'APP-PRO-2',
+        trackImei: false,
+        mrp: 24900,
+        purchasePrice: 18000,
+        sellingPrice: 21000,
+        gstRate: 18,
+        currentStock: 0
+      });
+    const productId = prodRes.body.data._id;
+
+    const poRes = await request(app)
+      .post('/api/purchases')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        supplierId: supId,
+        purchaseNumber: 'PO-CR-001',
+        items: [{ productId, quantity: 2, unitPrice: 18000, gstRate: 18 }]
+      });
+    expect(poRes.status).toBe(201);
+
+    // Sell 2 units for 49,560 and pay in full via UPI
+    const saleRes = await request(app)
+      .post('/api/sales')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        customerId: custId,
+        invoiceNumber: 'ST/CR/001',
+        items: [{ productId, quantity: 2, unitPrice: 21000, gstRate: 18 }],
+        paidAmount: 0
+      });
+    expect(saleRes.status).toBe(201);
+    const saleId = saleRes.body.data._id;
+    const salesItemId = saleRes.body.data.items[0]._id;
+
+    const collectRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'receipt',
+        partyType: 'Customer',
+        partyId: custId,
+        paymentNumber: 'REC-CR-001',
+        amount: 49560,
+        paymentMode: 'upi',
+        allocations: [{ invoiceType: 'Sales', invoiceId: saleId, allocatedAmount: 49560 }]
+      });
+    expect(collectRes.status).toBe(201);
+
+    // 1. Immediate refund on 1st return (CN-IMM-001 = 24,780, refunded immediately via Cash)
+    const immReturnRes = await request(app)
+      .post('/api/sales-returns')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        salesId: saleId,
+        returnNumber: 'CN-IMM-001',
+        reason: 'Customer returned 1 unit at counter',
+        refundAmount: 24780,
+        refundPaymentMode: 'cash',
+        items: [{ salesItemId, quantity: 1 }]
+      });
+    expect(immReturnRes.status).toBe(201);
+    expect(immReturnRes.body.data.refundedAmount).toBe(24780);
+    expect(immReturnRes.body.data.refundableAmount).toBe(0);
+    expect(immReturnRes.body.data.refundPayment.amount).toBe(24780);
+
+    // Customer balance and refundableBalance remain 0 because immediate refund settled it
+    let custList = await request(app).get('/api/customers').set('Authorization', `Bearer ${ownerToken}`);
+    expect(custList.body.data[0].balance).toBe(0);
+    expect(custList.body.data[0].refundableBalance).toBe(0);
+
+    // 2. Deferred return on 2nd unit (CN-DEF-001 = 24,780) without immediate refund -> tracks Refund Due
+    const defReturnRes = await request(app)
+      .post('/api/sales-returns')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        salesId: saleId,
+        returnNumber: 'CN-DEF-001',
+        reason: 'Returned 2nd unit without immediate payout',
+        items: [{ salesItemId, quantity: 1 }]
+      });
+    expect(defReturnRes.status).toBe(201);
+    const defReturnId = defReturnRes.body.data._id;
+
+    const [srListBefore, saleAfterDef, custBeforeRefund] = await Promise.all([
+      request(app).get('/api/sales-returns').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get(`/api/sales/${saleId}`).set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/customers').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+
+    const defRowBefore = srListBefore.body.data.find((r) => r._id === defReturnId);
+    expect(defRowBefore.refundedAmount).toBe(0);
+    expect(defRowBefore.refundableAmount).toBe(24780);
+    expect(saleAfterDef.body.data.status).toBe('returned');
+    expect(saleAfterDef.body.data.payLabel).toBe('Returned');
+    expect(saleAfterDef.body.data.refundableAmount).toBe(24780);
+    expect(custBeforeRefund.body.data[0].balance).toBe(0);
+    expect(custBeforeRefund.body.data[0].refundableBalance).toBe(24780);
+
+    // Attempting to over-refund beyond 24,780 must fail (400)
+    const overRefundRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'payment',
+        partyType: 'Customer',
+        partyId: custId,
+        paymentNumber: 'CREF-OVER-001',
+        amount: 30000,
+        paymentMode: 'upi',
+        allocations: [{ invoiceType: 'SalesReturn', invoiceId: defReturnId, allocatedAmount: 30000 }]
+      });
+    expect(overRefundRes.status).toBe(400);
+
+    // 3. Pay Refund for CN-DEF-001 via UPI settles Credit Note & Customer refundableBalance to 0
+    const payRefundRes = await request(app)
+      .post('/api/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        paymentType: 'payment',
+        partyType: 'Customer',
+        partyId: custId,
+        paymentNumber: 'CREF-2026-001',
+        amount: 24780,
+        paymentMode: 'upi',
+        allocations: [{ invoiceType: 'SalesReturn', invoiceId: defReturnId, allocatedAmount: 24780 }]
+      });
+    expect(payRefundRes.status).toBe(201);
+    const refundPaymentId = payRefundRes.body.data._id;
+
+    const [srListAfter, saleAfterPay, custAfterPay, dashAfterPay] = await Promise.all([
+      request(app).get('/api/sales-returns').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get(`/api/sales/${saleId}`).set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/customers').set('Authorization', `Bearer ${ownerToken}`),
+      request(app).get('/api/dashboard').set('Authorization', `Bearer ${ownerToken}`)
+    ]);
+
+    const defRowAfter = srListAfter.body.data.find((r) => r._id === defReturnId);
+    expect(defRowAfter.refundedAmount).toBe(24780);
+    expect(defRowAfter.refundableAmount).toBe(0);
+    expect(saleAfterPay.body.data.payLabel).toBe('Returned');
+    expect(saleAfterPay.body.data.refundableAmount).toBe(0);
+    expect(custAfterPay.body.data[0].refundableBalance).toBe(0);
+    expect(dashAfterPay.body.data.metrics.netSales).toBe(0);
+    expect(dashAfterPay.body.data.metrics.totalReceivables).toBe(0);
+    expect(dashAfterPay.body.data.metrics.paymentModeSplit).toEqual([{ name: 'UPI', value: 24780 }]);
+
+    // 4. Cancelling the customer refund payment restores refundableBalance back to 24,780
+    const cancelRefRes = await request(app)
+      .patch(`/api/payments/${refundPaymentId}/cancel`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(cancelRefRes.status).toBe(200);
+
+    const custAfterCancel = await request(app).get('/api/customers').set('Authorization', `Bearer ${ownerToken}`);
+    expect(custAfterCancel.body.data[0].refundableBalance).toBe(24780);
+  }, 30000);
 });

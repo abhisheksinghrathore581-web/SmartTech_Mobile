@@ -109,6 +109,7 @@ function normalizeCustomer(c) {
     customerType: c.customerType || 'retail',
     openingBalance: Number(c.openingBalance ?? 0),
     balance: Number(c.balance ?? c.openingBalance ?? 0),
+    refundableBalance: Number(c.refundableBalance ?? 0),
   };
 }
 
@@ -868,9 +869,16 @@ export function MasterDataPage() {
               label: 'Receivable',
               align: 'right',
               render: (r) => (
-                <span className={r.balance > 0 ? 'font-semibold text-red-700' : 'text-slate-600'}>
-                  {r.balance < 0 ? `${formatINR(Math.abs(r.balance))} CR` : formatINR(r.balance)}
-                </span>
+                <div className="tabular-nums">
+                  <span className={r.balance > 0 ? 'font-semibold text-red-700' : 'text-slate-600'}>
+                    {r.balance < 0 ? `${formatINR(Math.abs(r.balance))} CR` : formatINR(r.balance)}
+                  </span>
+                  {r.refundableBalance > 0 && (
+                    <div className="text-[11px] font-semibold text-emerald-700">
+                      Refund Due: {formatINR(r.refundableBalance)} CR
+                    </div>
+                  )}
+                </div>
               ),
             },
             actionCol('customers', 'Customer'),

@@ -200,7 +200,7 @@ async function persistSalesItems({ tenantId, userId, sale, preparedItems, status
 
 async function computeSalesMetaMaps(tenantId, saleIds) {
   if (!saleIds.length) {
-    return { returnedBySaleId: new Map(), modeBySaleId: new Map() };
+    return { returnedBySaleId: new Map(), modeBySaleId: new Map(), refundedBySaleId: new Map() };
   }
 
   const [salesReturns, allocations] = await Promise.all([
@@ -219,9 +219,28 @@ async function computeSalesMetaMaps(tenantId, saleIds) {
   ]);
 
   const returnedBySaleId = new Map();
+  const returnToSaleId = new Map();
+  const salesReturnIds = [];
   for (const sr of salesReturns) {
     const key = String(sr.salesId);
     returnedBySaleId.set(key, round2((returnedBySaleId.get(key) || 0) + sr.grandTotal));
+    returnToSaleId.set(String(sr._id), key);
+    salesReturnIds.push(sr._id);
+  }
+
+  const refundAllocations = salesReturnIds.length > 0
+    ? await PaymentAllocation.find({
+        invoiceType: 'SalesReturn',
+        invoiceId: { $in: salesReturnIds }
+      }).lean()
+    : [];
+
+  const refundedBySaleId = new Map();
+  for (const alloc of refundAllocations) {
+    const saleKey = returnToSaleId.get(String(alloc.invoiceId));
+    if (saleKey) {
+      refundedBySaleId.set(saleKey, round2((refundedBySaleId.get(saleKey) || 0) + alloc.allocatedAmount));
+    }
   }
 
   const modeBySaleId = new Map();
@@ -232,22 +251,27 @@ async function computeSalesMetaMaps(tenantId, saleIds) {
     }
   }
 
-  return { returnedBySaleId, modeBySaleId };
+  return { returnedBySaleId, modeBySaleId, refundedBySaleId };
 }
 
-function attachSaleSummary(sale, returnedAmount, paymentMode) {
+function attachSaleSummary(sale, returnedAmount, paymentMode, refundedAmount = 0) {
   const isInactive = ['cancelled', 'draft'].includes(sale.status);
   const netDue = Math.max(0, round2((sale.grandTotal || 0) - returnedAmount));
+  const grossPaidAmount = round2(Number(sale.paidAmount) || 0);
+  const netPaidAmount = Math.max(0, round2(grossPaidAmount - refundedAmount));
   const netBalanceAmount = isInactive
     ? 0
-    : Math.max(0, round2(netDue - (Number(sale.paidAmount) || 0)));
+    : Math.max(0, round2(netDue - netPaidAmount));
+  const refundableAmount = isInactive
+    ? 0
+    : Math.max(0, round2(grossPaidAmount - netDue - refundedAmount));
 
   let payLabel = 'Unpaid';
   if (sale.status === 'draft') payLabel = 'Draft';
   else if (sale.status === 'cancelled') payLabel = 'Cancelled';
   else if (sale.status === 'returned' || (netDue === 0 && returnedAmount > 0)) payLabel = 'Returned';
   else if (netBalanceAmount <= 0) payLabel = 'Paid';
-  else if ((Number(sale.paidAmount) || 0) > 0) payLabel = 'Partial';
+  else if (netPaidAmount > 0) payLabel = 'Partial';
 
   return {
     ...sale,
@@ -255,7 +279,11 @@ function attachSaleSummary(sale, returnedAmount, paymentMode) {
     customerPhone: sale.customerId?.phone || '',
     customerState: sale.customerId?.state || '',
     customerGstin: sale.customerId?.gstin || '',
+    paidAmount: netPaidAmount,
+    grossPaidAmount,
     returnedAmount: round2(returnedAmount),
+    refundedAmount: round2(refundedAmount),
+    refundableAmount,
     netBalanceAmount,
     payLabel,
     paymentMode: paymentMode || null
@@ -551,7 +579,7 @@ async function listSales(tenantId, query = {}) {
     Sales.countDocuments(filter)
   ]);
 
-  const { returnedBySaleId, modeBySaleId } = await computeSalesMetaMaps(
+  const { returnedBySaleId, modeBySaleId, refundedBySaleId } = await computeSalesMetaMaps(
     tenantId,
     items.map((s) => s._id)
   );
@@ -560,7 +588,8 @@ async function listSales(tenantId, query = {}) {
     attachSaleSummary(
       s,
       returnedBySaleId.get(String(s._id)) || 0,
-      modeBySaleId.get(String(s._id))
+      modeBySaleId.get(String(s._id)),
+      refundedBySaleId.get(String(s._id)) || 0
     )
   );
 
@@ -612,7 +641,8 @@ async function getSaleById(tenantId, salesId) {
   const enrichedSummary = attachSaleSummary(
     saleObj,
     metaMaps.returnedBySaleId.get(String(sale._id)) || 0,
-    metaMaps.modeBySaleId.get(String(sale._id))
+    metaMaps.modeBySaleId.get(String(sale._id)),
+    metaMaps.refundedBySaleId.get(String(sale._id)) || 0
   );
 
   return {

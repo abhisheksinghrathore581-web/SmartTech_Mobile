@@ -209,9 +209,24 @@ async function getDashboardSummary(tenantId) {
   const netProfit = round2(grossProfit - totalExpenses);
 
   const salesReturnedBySaleId = new Map();
+  const returnToSaleId = new Map();
   for (const sr of salesReturns) {
     const key = String(sr.salesId);
     salesReturnedBySaleId.set(key, round2((salesReturnedBySaleId.get(key) || 0) + sr.grandTotal));
+    returnToSaleId.set(String(sr._id), key);
+  }
+  const salesReturnRefundAllocations = salesReturnIds.length > 0
+    ? await PaymentAllocation.find({
+        invoiceType: 'SalesReturn',
+        invoiceId: { $in: salesReturnIds }
+      }).lean()
+    : [];
+  const refundedBySaleId = new Map();
+  for (const alloc of salesReturnRefundAllocations) {
+    const saleKey = returnToSaleId.get(String(alloc.invoiceId));
+    if (saleKey) {
+      refundedBySaleId.set(saleKey, round2((refundedBySaleId.get(saleKey) || 0) + alloc.allocatedAmount));
+    }
   }
 
   // Customer receivables & Supplier payables (aligned with customer/supplier balances)
@@ -245,9 +260,12 @@ async function getDashboardSummary(tenantId) {
 
   const salesDueByCustomerId = new Map();
   for (const s of activeSales) {
-    const retAmt = salesReturnedBySaleId.get(String(s._id)) || 0;
+    const saleKey = String(s._id);
+    const retAmt = salesReturnedBySaleId.get(saleKey) || 0;
+    const refundedAmt = refundedBySaleId.get(saleKey) || 0;
     const netDue = Math.max(0, round2(s.grandTotal - retAmt));
-    const remaining = Math.max(0, round2(netDue - (Number(s.paidAmount) || 0)));
+    const netPaid = Math.max(0, round2((Number(s.paidAmount) || 0) - refundedAmt));
+    const remaining = Math.max(0, round2(netDue - netPaid));
     const custKey = String(s.customerId);
     salesDueByCustomerId.set(custKey, round2((salesDueByCustomerId.get(custKey) || 0) + remaining));
   }
@@ -377,23 +395,30 @@ async function getDashboardSummary(tenantId) {
     .map(([name, value]) => ({ name, value }))
     .sort((a, b) => b.value - a.value);
 
-  // Payment mode split for customer receipts
+  // Payment mode split for net customer collections (receipts minus customer refunds)
   const payModeMap = new Map();
   for (const pay of payments) {
-    if (pay.paymentType === 'receipt' && pay.partyType === 'Customer') {
+    if (pay.partyType === 'Customer' && pay.paymentType === 'receipt') {
       const label = PAYMENT_MODE_LABELS[pay.paymentMode] || pay.paymentMode;
       payModeMap.set(label, round2((payModeMap.get(label) || 0) + pay.amount));
+    } else if (pay.partyType === 'Customer' && pay.paymentType === 'payment') {
+      const label = PAYMENT_MODE_LABELS[pay.paymentMode] || pay.paymentMode;
+      payModeMap.set(label, round2((payModeMap.get(label) || 0) - pay.amount));
     }
   }
-  const paymentModeSplit = Array.from(payModeMap.entries()).map(([name, value]) => ({ name, value }));
+  const paymentModeSplit = Array.from(payModeMap.entries())
+    .map(([name, value]) => ({ name, value: Math.max(0, round2(value)) }))
+    .filter((entry) => entry.value > 0);
 
   // Recent 6 sales invoices
   const recentSales = sales.slice(0, 6).map((inv) => {
     const retAmt = salesReturnedBySaleId.get(String(inv._id)) || 0;
+    const refundedAmt = refundedBySaleId.get(String(inv._id)) || 0;
     const netDue = Math.max(0, round2(inv.grandTotal - retAmt));
+    const netPaid = Math.max(0, round2((Number(inv.paidAmount) || 0) - refundedAmt));
     const balance = inv.status === 'draft' || inv.status === 'cancelled'
       ? 0
-      : Math.max(0, round2(netDue - (Number(inv.paidAmount) || 0)));
+      : Math.max(0, round2(netDue - netPaid));
 
     let label = PAYMENT_STATUS_LABELS[inv.paymentStatus] || 'Unpaid';
     if (inv.status === 'draft') label = 'Draft';
@@ -409,7 +434,7 @@ async function getDashboardSummary(tenantId) {
       status: inv.status,
       payInfo: {
         grandTotal: inv.grandTotal,
-        paid: inv.paidAmount,
+        paid: netPaid,
         balance,
         label
       }

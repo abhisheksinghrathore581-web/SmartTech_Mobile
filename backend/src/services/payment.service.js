@@ -3,6 +3,7 @@ const PaymentAllocation = require('../models/paymentAllocation.model');
 const Customer = require('../models/customer.model');
 const Supplier = require('../models/supplier.model');
 const Sales = require('../models/sales.model');
+const SalesReturn = require('../models/salesReturn.model');
 const Purchase = require('../models/purchase.model');
 const PurchaseReturn = require('../models/purchaseReturn.model');
 const ServiceJob = require('../models/serviceJob.model');
@@ -36,6 +37,7 @@ async function validateAllocationTarget(tenantId, paymentMeta, allocationData, s
 
   let invoice;
   let parentPurchase = null;
+  let parentSale = null;
   if (invoiceType === 'Sales') {
     if (paymentMeta.partyType !== 'Customer') {
       throw new ApiError(400, 'Sales invoices can only be allocated from Customer payments.');
@@ -43,6 +45,21 @@ async function validateAllocationTarget(tenantId, paymentMeta, allocationData, s
     invoice = await findTenantRecord(Sales, invoiceId, tenantId, { label: 'Sales', session });
     if (String(invoice.customerId) !== String(paymentMeta.partyId)) {
       throw new ApiError(400, 'Sales invoice customer does not match the payment party.');
+    }
+  } else if (invoiceType === 'SalesReturn') {
+    if (paymentMeta.partyType !== 'Customer' || paymentMeta.paymentType !== 'payment') {
+      throw new ApiError(400, 'Sales returns can only be allocated from Customer refund payouts.');
+    }
+    invoice = await findTenantRecord(SalesReturn, invoiceId, tenantId, {
+      label: 'SalesReturn',
+      session
+    });
+    parentSale = await findTenantRecord(Sales, invoice.salesId, tenantId, {
+      label: 'Sales',
+      session
+    });
+    if (String(parentSale.customerId) !== String(paymentMeta.partyId)) {
+      throw new ApiError(400, 'Credit Note customer does not match the payment party.');
     }
   } else if (invoiceType === 'Purchase') {
     if (paymentMeta.partyType !== 'Supplier') {
@@ -78,11 +95,11 @@ async function validateAllocationTarget(tenantId, paymentMeta, allocationData, s
     if (String(invoice.customerId) !== String(paymentMeta.partyId)) {
       throw new ApiError(400, 'Service job customer does not match the payment party.');
     }
-    if (invoice.status !== 'delivered') {
+    if (invoiceType === 'ServiceJob' && invoice.status !== 'delivered') {
       throw new ApiError(400, 'Payments can only be allocated to delivered service jobs.');
     }
   } else {
-    throw new ApiError(400, 'invoiceType must be Sales, Purchase, PurchaseReturn, or ServiceJob.');
+    throw new ApiError(400, 'invoiceType must be Sales, SalesReturn, Purchase, PurchaseReturn, or ServiceJob.');
   }
 
   if (invoice.status === 'cancelled') {
@@ -98,6 +115,29 @@ async function validateAllocationTarget(tenantId, paymentMeta, allocationData, s
   let invoiceRemaining = 0;
   if (invoiceType === 'Sales') {
     invoiceRemaining = Number(invoice.balanceAmount.toFixed(2));
+  } else if (invoiceType === 'SalesReturn') {
+    const activeReturns = await SalesReturn.find({
+      tenantId,
+      salesId: parentSale._id,
+      status: { $ne: 'cancelled' }
+    })
+      .session(session || null)
+      .lean();
+    const saleReturnIds = activeReturns.map((sr) => sr._id);
+    const saleReturnedTotal = activeReturns.reduce((sum, sr) => sum + (Number(sr.grandTotal) || 0), 0);
+    const saleRefundAllocs = saleReturnIds.length > 0
+      ? await PaymentAllocation.find({ invoiceType: 'SalesReturn', invoiceId: { $in: saleReturnIds } })
+          .session(session || null)
+          .lean()
+      : [];
+    const saleRefundedTotal = saleRefundAllocs.reduce((sum, a) => sum + a.allocatedAmount, 0);
+    const saleNetDue = Math.max(0, Number((parentSale.grandTotal - saleReturnedTotal).toFixed(2)));
+    const saleOverpaidRemaining = Math.max(
+      0,
+      Number(((Number(parentSale.paidAmount) || 0) - saleNetDue - saleRefundedTotal).toFixed(2))
+    );
+    const returnRemaining = Math.max(0, Number((invoice.grandTotal - invoiceAllocatedTotal).toFixed(2)));
+    invoiceRemaining = Math.min(returnRemaining, saleOverpaidRemaining);
   } else if (invoiceType === 'Purchase') {
     const activeReturns = await PurchaseReturn.find({
       tenantId,

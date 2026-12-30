@@ -3,6 +3,8 @@ const SalesItem = require('../models/salesItem.model');
 const SalesItemIMEI = require('../models/salesItemIMEI.model');
 const SalesReturn = require('../models/salesReturn.model');
 const SalesReturnItem = require('../models/salesReturnItem.model');
+const Payment = require('../models/payment.model');
+const PaymentAllocation = require('../models/paymentAllocation.model');
 const Product = require('../models/product.model');
 const { runInTransaction } = require('../config/database.config');
 const { ApiError } = require('../utils/apiResponse.util');
@@ -11,6 +13,77 @@ const { parsePagination, buildPaginationMeta } = require('../utils/pagination.ut
 const { resolveImeiInTenant } = require('./imei.service');
 const { recordStockMovement } = require('./inventory.service');
 const { recordAuditLog } = require('./auditLog.service');
+
+function round2(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
+async function generateUniqueRefundPaymentNumber(tenantId, baseCandidate, session = null) {
+  const cleanBase = String(baseCandidate || '').trim().toUpperCase();
+  if (cleanBase && !(await Payment.exists({ tenantId, paymentNumber: cleanBase }).session(session || null))) {
+    return cleanBase;
+  }
+  const prefix = cleanBase || `CREF-${Date.now().toString().slice(-6)}`;
+  if (!(await Payment.exists({ tenantId, paymentNumber: prefix }).session(session || null))) {
+    return prefix;
+  }
+  let idx = 2;
+  while (idx < 1000) {
+    const candidate = `${prefix}-${idx}`;
+    if (!(await Payment.exists({ tenantId, paymentNumber: candidate }).session(session || null))) {
+      return candidate;
+    }
+    idx += 1;
+  }
+  return `CREF-${Date.now().toString(36).toUpperCase()}`;
+}
+
+async function computeSalesReturnFinancialMaps(tenantId, salesIds) {
+  if (!salesIds.length) {
+    return {
+      returnedBySaleId: new Map(),
+      refundedBySaleId: new Map(),
+      refundedByReturnId: new Map()
+    };
+  }
+
+  const priorReturns = await SalesReturn.find({
+    tenantId,
+    salesId: { $in: salesIds },
+    status: { $ne: 'cancelled' }
+  }).lean();
+
+  const returnedBySaleId = new Map();
+  const returnToSaleId = new Map();
+  const returnIds = [];
+  for (const sr of priorReturns) {
+    const saleKey = String(sr.salesId);
+    const srKey = String(sr._id);
+    returnedBySaleId.set(saleKey, round2((returnedBySaleId.get(saleKey) || 0) + (Number(sr.grandTotal) || 0)));
+    returnToSaleId.set(srKey, saleKey);
+    returnIds.push(sr._id);
+  }
+
+  const refundAllocs = returnIds.length > 0
+    ? await PaymentAllocation.find({
+        invoiceType: 'SalesReturn',
+        invoiceId: { $in: returnIds }
+      }).lean()
+    : [];
+
+  const refundedByReturnId = new Map();
+  const refundedBySaleId = new Map();
+  for (const alloc of refundAllocs) {
+    const srKey = String(alloc.invoiceId);
+    refundedByReturnId.set(srKey, round2((refundedByReturnId.get(srKey) || 0) + alloc.allocatedAmount));
+    const saleKey = returnToSaleId.get(srKey);
+    if (saleKey) {
+      refundedBySaleId.set(saleKey, round2((refundedBySaleId.get(saleKey) || 0) + alloc.allocatedAmount));
+    }
+  }
+
+  return { returnedBySaleId, refundedBySaleId, refundedByReturnId };
+}
 
 function computeLineAmounts(item) {
   const quantity = Number(item.quantity);
@@ -44,13 +117,15 @@ async function createSalesReturn(tenantId, userId, data) {
     const originalItems = await SalesItem.find({ salesId: sale._id }).session(session || null);
     const originalItemMap = new Map(originalItems.map((item) => [String(item._id), item]));
 
-    const priorReturnIds = await SalesReturn.find({
+    const priorReturns = await SalesReturn.find({
       tenantId,
       salesId: sale._id,
       status: { $ne: 'cancelled' }
     })
-      .distinct('_id')
-      .session(session || null);
+      .session(session || null)
+      .lean();
+    const priorReturnIds = priorReturns.map((r) => r._id);
+    const priorReturnedTotal = round2(priorReturns.reduce((sum, r) => sum + (Number(r.grandTotal) || 0), 0));
 
     const priorReturnItems = priorReturnIds.length > 0
       ? await SalesReturnItem.find({ salesReturnId: { $in: priorReturnIds } }).session(session || null)
@@ -132,6 +207,37 @@ async function createSalesReturn(tenantId, userId, data) {
     totalTax = Number(totalTax.toFixed(2));
     const grandTotal = Number((subtotal + totalTax).toFixed(2));
     const status = data.status || 'completed';
+    const requestedRefund = round2(Number(data.refundAmount) || 0);
+
+    if (requestedRefund > 0 && status !== 'completed') {
+      throw new ApiError(400, 'Immediate customer refund requires the credit note status to be completed.');
+    }
+
+    const priorRefundAllocs = priorReturnIds.length > 0
+      ? await PaymentAllocation.find({
+          invoiceType: 'SalesReturn',
+          invoiceId: { $in: priorReturnIds }
+        })
+          .session(session || null)
+          .lean()
+      : [];
+    const priorRefundedTotal = round2(
+      priorRefundAllocs.reduce((sum, a) => sum + (Number(a.allocatedAmount) || 0), 0)
+    );
+    const totalReturnedAfter = round2(priorReturnedTotal + grandTotal);
+    const saleNetDueAfter = Math.max(0, round2((sale.grandTotal || 0) - totalReturnedAfter));
+    const saleOverpaidRemaining = Math.max(
+      0,
+      round2((Number(sale.paidAmount) || 0) - saleNetDueAfter - priorRefundedTotal)
+    );
+    const maxRefundableForThisReturn = Math.min(grandTotal, saleOverpaidRemaining);
+
+    if (requestedRefund > maxRefundableForThisReturn) {
+      throw new ApiError(
+        400,
+        `Refund amount (${requestedRefund}) exceeds maximum refundable balance (${maxRefundableForThisReturn}) for this return.`
+      );
+    }
 
     const [salesReturn] = await SalesReturn.create(
       [
@@ -234,9 +340,69 @@ async function createSalesReturn(tenantId, userId, data) {
       session
     });
 
+    let refundPayment = null;
+    if (requestedRefund > 0 && status === 'completed') {
+      const paymentNumber = await generateUniqueRefundPaymentNumber(
+        tenantId,
+        data.refundPaymentNumber || `CREF-${String(salesReturn.returnNumber).replace(/[^A-Z0-9-]/gi, '')}`,
+        session
+      );
+      const paymentMode = data.refundPaymentMode || 'upi';
+      const [createdRefund] = await Payment.create(
+        [
+          {
+            tenantId,
+            userId,
+            paymentType: 'payment',
+            partyType: 'Customer',
+            partyId: sale.customerId,
+            paymentNumber,
+            paymentDate: salesReturn.returnDate || new Date(),
+            amount: requestedRefund,
+            paymentMode,
+            reference: data.refundReference || salesReturn.returnNumber,
+            notes: data.refundNotes || `Customer refund against Credit Note ${salesReturn.returnNumber}`,
+            status: 'completed'
+          }
+        ],
+        { session }
+      );
+
+      await PaymentAllocation.create(
+        [
+          {
+            paymentId: createdRefund._id,
+            invoiceType: 'SalesReturn',
+            invoiceId: salesReturn._id,
+            allocatedAmount: requestedRefund,
+            allocatedDate: salesReturn.returnDate || new Date()
+          }
+        ],
+        { session }
+      );
+
+      await recordAuditLog({
+        tenantId,
+        userId,
+        action: 'CREATE',
+        module: 'payment',
+        description: `Issued customer refund ${paymentNumber} (${requestedRefund}) for ${salesReturn.returnNumber}`,
+        session
+      });
+
+      refundPayment = createdRefund.toObject();
+    }
+
+    const refundableAmount = status === 'completed'
+      ? round2(Math.max(0, maxRefundableForThisReturn - requestedRefund))
+      : 0;
+
     return {
       ...salesReturn.toObject(),
-      items: createdItems
+      items: createdItems,
+      refundPayment,
+      refundedAmount: requestedRefund,
+      refundableAmount
     };
   });
 }
@@ -251,7 +417,7 @@ async function listSalesReturns(tenantId, query = {}) {
     SalesReturn.find(filter)
       .populate({
         path: 'salesId',
-        select: 'invoiceNumber customerId',
+        select: 'invoiceNumber customerId grandTotal paidAmount status',
         populate: { path: 'customerId', select: 'name state' }
       })
       .sort(sort)
@@ -261,12 +427,35 @@ async function listSalesReturns(tenantId, query = {}) {
     SalesReturn.countDocuments(filter)
   ]);
 
-  const enrichedItems = items.map((ret) => ({
-    ...ret,
-    invoiceNumber: ret.salesId?.invoiceNumber || '',
-    customerName: ret.salesId?.customerId?.name || '',
-    customerState: ret.salesId?.customerId?.state || ''
-  }));
+  const saleIds = Array.from(
+    new Set(items.map((r) => String(r.salesId?._id || r.salesId || '')).filter(Boolean))
+  );
+  const { returnedBySaleId, refundedBySaleId, refundedByReturnId } =
+    await computeSalesReturnFinancialMaps(tenantId, saleIds);
+
+  const enrichedItems = items.map((ret) => {
+    const saleKey = String(ret.salesId?._id || ret.salesId || '');
+    const srKey = String(ret._id);
+    const saleGrandTotal = Number(ret.salesId?.grandTotal || 0);
+    const saleReturned = returnedBySaleId.get(saleKey) || 0;
+    const salePaid = Number(ret.salesId?.paidAmount || 0);
+    const saleRefunded = refundedBySaleId.get(saleKey) || 0;
+    const saleNetDue = Math.max(0, round2(saleGrandTotal - saleReturned));
+    const saleOverpaidRemaining = Math.max(0, round2(salePaid - saleNetDue - saleRefunded));
+    const refundedAmount = refundedByReturnId.get(srKey) || 0;
+    const unrefundedReturn = Math.max(0, round2(Number(ret.grandTotal || 0) - refundedAmount));
+    const refundableAmount = ret.status === 'cancelled' ? 0 : round2(Math.min(unrefundedReturn, saleOverpaidRemaining));
+
+    return {
+      ...ret,
+      invoiceNumber: ret.salesId?.invoiceNumber || '',
+      customerId: ret.salesId?.customerId?._id ? String(ret.salesId.customerId._id) : '',
+      customerName: ret.salesId?.customerId?.name || '',
+      customerState: ret.salesId?.customerId?.state || '',
+      refundedAmount: round2(refundedAmount),
+      refundableAmount
+    };
+  });
 
   return { items: enrichedItems, meta: buildPaginationMeta(total, page, limit) };
 }
@@ -275,7 +464,7 @@ async function getSalesReturnById(tenantId, returnId) {
   const doc = await findTenantRecord(SalesReturn, returnId, tenantId, { label: 'SalesReturn' });
   await doc.populate({
     path: 'salesId',
-    select: 'invoiceNumber customerId',
+    select: 'invoiceNumber customerId grandTotal paidAmount status',
     populate: { path: 'customerId', select: 'name state' }
   });
   const items = await SalesReturnItem.find({ salesReturnId: doc._id })
@@ -285,10 +474,27 @@ async function getSalesReturnById(tenantId, returnId) {
     })
     .lean();
 
+  const saleKey = String(doc.salesId?._id || doc.salesId || '');
+  const { returnedBySaleId, refundedBySaleId, refundedByReturnId } =
+    await computeSalesReturnFinancialMaps(tenantId, saleKey ? [doc.salesId._id] : []);
+  const saleNetDue = Math.max(0, round2(Number(doc.salesId?.grandTotal || 0) - (returnedBySaleId.get(saleKey) || 0)));
+  const saleOverpaidRemaining = Math.max(
+    0,
+    round2((Number(doc.salesId?.paidAmount || 0)) - saleNetDue - (refundedBySaleId.get(saleKey) || 0))
+  );
+  const refundedAmount = refundedByReturnId.get(String(doc._id)) || 0;
+  const refundableAmount =
+    doc.status === 'cancelled'
+      ? 0
+      : round2(Math.min(Math.max(0, round2(Number(doc.grandTotal || 0) - refundedAmount)), saleOverpaidRemaining));
+
   return {
     ...doc.toObject(),
     invoiceNumber: doc.salesId?.invoiceNumber || '',
+    customerId: doc.salesId?.customerId?._id ? String(doc.salesId.customerId._id) : '',
     customerName: doc.salesId?.customerId?.name || '',
+    refundedAmount: round2(refundedAmount),
+    refundableAmount,
     items
   };
 }

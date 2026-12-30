@@ -24,7 +24,7 @@ const listCustomers = asyncHandler(async (req, res) => {
   ]);
 
   const customerIds = items.map((c) => c._id);
-  const [activeSales, completedReceipts, deliveredServiceJobs] = customerIds.length > 0
+  const [activeSales, completedPayments, deliveredServiceJobs] = customerIds.length > 0
     ? await Promise.all([
         Sales.find({
           tenantId: req.tenantId,
@@ -35,7 +35,7 @@ const listCustomers = asyncHandler(async (req, res) => {
           tenantId: req.tenantId,
           partyType: 'Customer',
           partyId: { $in: customerIds },
-          paymentType: 'receipt',
+          paymentType: { $in: ['receipt', 'payment'] },
           status: 'completed'
         }).lean(),
         ServiceJob.find({
@@ -48,9 +48,9 @@ const listCustomers = asyncHandler(async (req, res) => {
     : [[], [], []];
 
   const activeSaleIds = activeSales.map((s) => s._id);
-  const receiptIds = completedReceipts.map((p) => p._id);
+  const paymentIds = completedPayments.map((p) => p._id);
   const deliveredJobIds = deliveredServiceJobs.map((j) => j._id);
-  const [salesReturns, receiptAllocations, serviceJobAllocations] = await Promise.all([
+  const [salesReturns, paymentAllocations, serviceJobAllocations] = await Promise.all([
     activeSaleIds.length > 0
       ? SalesReturn.find({
           tenantId: req.tenantId,
@@ -58,8 +58,8 @@ const listCustomers = asyncHandler(async (req, res) => {
           status: { $ne: 'cancelled' }
         }).lean()
       : [],
-    receiptIds.length > 0
-      ? PaymentAllocation.find({ paymentId: { $in: receiptIds } }).lean()
+    paymentIds.length > 0
+      ? PaymentAllocation.find({ paymentId: { $in: paymentIds } }).lean()
       : [],
     deliveredJobIds.length > 0
       ? PaymentAllocation.find({ invoiceType: 'ServiceJob', invoiceId: { $in: deliveredJobIds } }).lean()
@@ -67,9 +67,28 @@ const listCustomers = asyncHandler(async (req, res) => {
   ]);
 
   const returnedBySaleId = new Map();
+  const returnToSaleId = new Map();
+  const salesReturnIds = [];
   for (const sr of salesReturns) {
     const key = String(sr.salesId);
     returnedBySaleId.set(key, round2((returnedBySaleId.get(key) || 0) + sr.grandTotal));
+    returnToSaleId.set(String(sr._id), key);
+    salesReturnIds.push(sr._id);
+  }
+
+  const returnRefundAllocations = salesReturnIds.length > 0
+    ? await PaymentAllocation.find({
+        invoiceType: 'SalesReturn',
+        invoiceId: { $in: salesReturnIds }
+      }).lean()
+    : [];
+
+  const refundedBySaleId = new Map();
+  for (const alloc of returnRefundAllocations) {
+    const saleKey = returnToSaleId.get(String(alloc.invoiceId));
+    if (saleKey) {
+      refundedBySaleId.set(saleKey, round2((refundedBySaleId.get(saleKey) || 0) + alloc.allocatedAmount));
+    }
   }
 
   const paidByServiceJobId = new Map();
@@ -79,30 +98,46 @@ const listCustomers = asyncHandler(async (req, res) => {
   }
 
   const allocatedByPaymentId = new Map();
-  for (const alloc of receiptAllocations) {
+  for (const alloc of paymentAllocations) {
     const key = String(alloc.paymentId);
     allocatedByPaymentId.set(key, round2((allocatedByPaymentId.get(key) || 0) + alloc.allocatedAmount));
   }
 
   const unallocatedCreditByCustomerId = new Map();
-  for (const pay of completedReceipts) {
+  const unallocatedRefundsByCustomerId = new Map();
+  for (const pay of completedPayments) {
     const unallocated = Math.max(0, round2(pay.amount - (allocatedByPaymentId.get(String(pay._id)) || 0)));
     if (unallocated > 0) {
       const custKey = String(pay.partyId);
-      unallocatedCreditByCustomerId.set(
-        custKey,
-        round2((unallocatedCreditByCustomerId.get(custKey) || 0) + unallocated)
-      );
+      if (pay.paymentType === 'receipt') {
+        unallocatedCreditByCustomerId.set(
+          custKey,
+          round2((unallocatedCreditByCustomerId.get(custKey) || 0) + unallocated)
+        );
+      } else {
+        unallocatedRefundsByCustomerId.set(
+          custKey,
+          round2((unallocatedRefundsByCustomerId.get(custKey) || 0) + unallocated)
+        );
+      }
     }
   }
 
   const dueByCustomerId = new Map();
+  const refundDueByCustomerId = new Map();
   for (const s of activeSales) {
-    const retAmt = returnedBySaleId.get(String(s._id)) || 0;
+    const saleKey = String(s._id);
+    const retAmt = returnedBySaleId.get(saleKey) || 0;
+    const refundedAmt = refundedBySaleId.get(saleKey) || 0;
     const netDue = Math.max(0, round2(s.grandTotal - retAmt));
-    const remaining = Math.max(0, round2(netDue - (Number(s.paidAmount) || 0)));
+    const netPaid = Math.max(0, round2((Number(s.paidAmount) || 0) - refundedAmt));
+    const remaining = Math.max(0, round2(netDue - netPaid));
+    const overpaidRefundable = Math.max(0, round2((Number(s.paidAmount) || 0) - netDue - refundedAmt));
     const custKey = String(s.customerId);
     dueByCustomerId.set(custKey, round2((dueByCustomerId.get(custKey) || 0) + remaining));
+    if (overpaidRefundable > 0) {
+      refundDueByCustomerId.set(custKey, round2((refundDueByCustomerId.get(custKey) || 0) + overpaidRefundable));
+    }
   }
   for (const job of deliveredServiceJobs) {
     const paid = paidByServiceJobId.get(String(job._id)) || 0;
@@ -117,9 +152,13 @@ const listCustomers = asyncHandler(async (req, res) => {
     const custKey = String(customer._id);
     const due = dueByCustomerId.get(custKey) || 0;
     const unallocatedCredit = unallocatedCreditByCustomerId.get(custKey) || 0;
+    const unallocatedRefunds = unallocatedRefundsByCustomerId.get(custKey) || 0;
+    const rawRefundDue = refundDueByCustomerId.get(custKey) || 0;
+    const refundableBalance = round2(Math.max(0, rawRefundDue - unallocatedRefunds));
     return {
       ...customer,
-      balance: round2((Number(customer.openingBalance) || 0) + due - unallocatedCredit)
+      balance: round2((Number(customer.openingBalance) || 0) + due - unallocatedCredit),
+      refundableBalance
     };
   });
 
