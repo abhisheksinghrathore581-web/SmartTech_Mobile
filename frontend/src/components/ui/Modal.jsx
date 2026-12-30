@@ -46,7 +46,7 @@ export function Modal({
       }}
     >
       <div
-        className={`relative w-full ${sizeMap[size] || sizeMap.lg} max-h-[92dvh] sm:max-h-[90dvh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden erp-modal-enter`}
+        className={`relative w-full ${sizeMap[size] || sizeMap.lg} max-h-[92dvh] sm:max-h-[90dvh] bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-clip erp-modal-enter`}
         role="dialog"
         aria-modal="true"
       >
@@ -68,7 +68,7 @@ export function Modal({
             )}
           </div>
         )}
-        <div className="flex-1 overflow-y-auto px-5 py-4 sm:py-5">{children}</div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 sm:py-5">{children}</div>
         {footer && (
           <div className="no-print flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 px-5 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
             {footer}

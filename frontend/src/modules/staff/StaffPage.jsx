@@ -80,16 +80,28 @@ export function StaffPage() {
   const [savingRole, setSavingRole] = useState(false);
   const [roleSearch, setRoleSearch] = useState('');
 
+  const canReadBackend = useCallback(
+    (backendModule) => {
+      if (!currentUser) return false;
+      if (currentUser.role === 'Super Admin' || currentUser.isPlatformSuperAdmin) return true;
+      if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
+        return currentUser.permissions.includes(`${backendModule}:read`);
+      }
+      return true;
+    },
+    [currentUser]
+  );
+
   const loadStaffModule = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
       const [stfRows, usrRows, roleRows, permRes, logRows] = await Promise.all([
-        fetchAllPages(api.staff),
-        fetchAllPages(api.users).catch(() => []),
-        fetchAllPages(api.roles),
-        api.permissions.list(),
-        fetchAllPages(api.auditLogs).catch(() => []),
+        canReadBackend('staff') ? fetchAllPages(api.staff) : Promise.resolve([]),
+        canReadBackend('user') ? fetchAllPages(api.users).catch(() => []) : Promise.resolve([]),
+        canReadBackend('role') ? fetchAllPages(api.roles) : Promise.resolve([]),
+        canReadBackend('permission') ? api.permissions.list() : Promise.resolve({ data: [] }),
+        canReadBackend('audit_log') ? fetchAllPages(api.auditLogs).catch(() => []) : Promise.resolve([]),
       ]);
 
       setStaffList(stfRows);
@@ -105,11 +117,15 @@ export function StaffPage() {
         }))
       );
     } catch (err) {
-      setLoadError(extractApiError(err, 'Failed to load staff & permissions from database.'));
+      if (!err?.status) {
+        setLoadError('Cannot reach backend server at http://localhost:5000. Ensure backend is running and click Retry.');
+      } else {
+        setLoadError(extractApiError(err, 'Failed to load staff & permissions from database.'));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadBackend]);
 
   useEffect(() => {
     loadStaffModule();
@@ -406,57 +422,45 @@ export function StaffPage() {
     setRoleModalOpen(true);
   };
 
-  const isGroupSelectedInForm = (modGroup) => {
-    const selectedSet = new Set(roleForm.permissionIds);
-    return allPermissions.some(
-      (p) => modGroup.modules.includes(p.module) && p.action === 'read' && selectedSet.has(String(p._id))
-    );
+  const allowedPermissions = useMemo(() => {
+    return allPermissions
+      .filter((perm) => !ownerAllowedPermissionIdSet || ownerAllowedPermissionIdSet.has(String(perm._id)))
+      .slice()
+      .sort((a, b) => {
+        const modCmp = String(a.module || '').localeCompare(String(b.module || ''));
+        return modCmp !== 0 ? modCmp : String(a.action || '').localeCompare(String(b.action || ''));
+      });
+  }, [allPermissions, ownerAllowedPermissionIdSet]);
+
+  const groupedPermissions = useMemo(() => {
+    const groups = {};
+    for (const perm of allowedPermissions) {
+      if (!groups[perm.module]) groups[perm.module] = [];
+      groups[perm.module].push(perm);
+    }
+    return groups;
+  }, [allowedPermissions]);
+
+  const toggleFormPermission = (permId) => {
+    setRoleForm((prev) => {
+      const exists = prev.permissionIds.includes(permId);
+      return {
+        ...prev,
+        permissionIds: exists
+          ? prev.permissionIds.filter((id) => id !== permId)
+          : [...prev.permissionIds, permId],
+      };
+    });
   };
 
-  const toggleFormModuleGroup = (modGroup) => {
-    const currentlySelected = isGroupSelectedInForm(modGroup);
-    const groupModuleSet = new Set(modGroup.modules);
-    const currentSet = new Set(roleForm.permissionIds);
-
-    if (currentlySelected) {
-      for (const perm of allPermissions) {
-        if (groupModuleSet.has(perm.module)) {
-          currentSet.delete(String(perm._id));
-        }
-      }
-    } else {
-      for (const perm of allPermissions) {
-        const permId = String(perm._id);
-        if (
-          groupModuleSet.has(perm.module) &&
-          (!ownerAllowedPermissionIdSet || ownerAllowedPermissionIdSet.has(permId))
-        ) {
-          currentSet.add(permId);
-        }
-      }
-    }
-
+  const selectAllFormPermissions = () => {
     setRoleForm((prev) => ({
       ...prev,
-      permissionIds: Array.from(currentSet),
+      permissionIds: allowedPermissions.map((perm) => String(perm._id)),
     }));
   };
 
-  const selectAllFormModules = () => {
-    const allowedModuleSet = new Set(visibleModuleGroups.flatMap((g) => g.modules));
-    const nextIds = allPermissions
-      .filter((perm) => {
-        const permId = String(perm._id);
-        return (
-          allowedModuleSet.has(perm.module) &&
-          (!ownerAllowedPermissionIdSet || ownerAllowedPermissionIdSet.has(permId))
-        );
-      })
-      .map((perm) => String(perm._id));
-    setRoleForm((prev) => ({ ...prev, permissionIds: nextIds }));
-  };
-
-  const clearAllFormModules = () => {
+  const clearAllFormPermissions = () => {
     setRoleForm((prev) => ({ ...prev, permissionIds: [] }));
   };
 
@@ -785,7 +789,7 @@ export function StaffPage() {
                         </span>
                         <span className="inline-flex items-center gap-1.5 tabular-nums">
                           <Layers className="w-3.5 h-3.5 text-slate-400" />
-                          {activeModuleCount} / {visibleModuleGroups.length} modules
+                          {isOwner ? allowedPermissions.length : role.permissionIds?.length || 0} permissions · {activeModuleCount} / {visibleModuleGroups.length} modules
                         </span>
                       </div>
 
@@ -1075,8 +1079,8 @@ export function StaffPage() {
           if (!savingRole) setRoleModalOpen(false);
         }}
         title={editingRole ? `Edit Role: ${editingRole.name}` : 'Create New Role'}
-        subtitle="Configure the role details and select which ERP modules this role can access."
-        size="md"
+        subtitle="Configure the role details and toggle granular CRUD permissions for each resource."
+        size="xl"
         footer={
           <>
             <button
@@ -1093,7 +1097,7 @@ export function StaffPage() {
               disabled={savingRole}
               className="px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60 transition-colors"
             >
-              {savingRole ? 'Saving...' : editingRole ? 'Save Role' : 'Create Role'}
+              {savingRole ? 'Saving...' : editingRole ? 'Save Role Permissions' : 'Create Role'}
             </button>
           </>
         }
@@ -1139,17 +1143,17 @@ export function StaffPage() {
           </label>
 
           <div className="pt-3 border-t border-slate-200">
-            <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center justify-between gap-2 mb-3">
               <div>
-                <div className="text-[12.5px] font-semibold text-slate-900">Module Access Permissions</div>
+                <div className="text-[12.5px] font-semibold text-slate-900">CRUD Permissions</div>
                 <div className="text-[11.5px] text-slate-500">
-                  Selected: {visibleModuleGroups.filter((g) => isGroupSelectedInForm(g)).length} / {visibleModuleGroups.length} modules
+                  Selected: {roleForm.permissionIds.length} / {allowedPermissions.length} permissions
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={selectAllFormModules}
+                  onClick={selectAllFormPermissions}
                   className="text-[12px] font-medium text-[#2563EB] hover:underline cursor-pointer"
                 >
                   Select all
@@ -1157,7 +1161,7 @@ export function StaffPage() {
                 <span className="text-slate-300">·</span>
                 <button
                   type="button"
-                  onClick={clearAllFormModules}
+                  onClick={clearAllFormPermissions}
                   className="text-[12px] font-medium text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
                 >
                   Clear
@@ -1165,34 +1169,43 @@ export function StaffPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[280px] overflow-y-auto erp-scrollbar pr-0.5">
-              {visibleModuleGroups.map((modGroup) => {
-                const checked = isGroupSelectedInForm(modGroup);
-                return (
-                  <label
-                    key={modGroup.key}
-                    className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
-                      checked
-                        ? 'border-blue-300 bg-blue-50/50'
-                        : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleFormModuleGroup(modGroup)}
-                      className="mt-0.5 w-4 h-4 accent-[#2563EB] cursor-pointer"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-medium text-slate-900">{modGroup.label}</div>
-                      <div className="text-[11px] text-slate-500 capitalize truncate">
-                        {modGroup.modules.map((m) => m.replace(/_/g, ' ')).join(', ')}
-                      </div>
+            {Object.keys(groupedPermissions).length === 0 ? (
+              <div className="border border-dashed border-slate-300 rounded-lg px-4 py-6 text-center text-[12.5px] text-slate-500">
+                No permission definitions loaded from the backend. Ensure backend is connected and click Refresh.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {Object.entries(groupedPermissions).map(([moduleName, perms]) => (
+                  <div key={moduleName} className="border border-slate-200 rounded-lg p-3 bg-white">
+                    <div className="text-[12.5px] font-semibold text-slate-900 capitalize mb-2">
+                      {moduleName.replace(/_/g, ' ')}
                     </div>
-                  </label>
-                );
-              })}
-            </div>
+                    <div className="flex flex-wrap gap-2">
+                      {perms.map((perm) => {
+                        const permId = String(perm._id);
+                        const checked = roleForm.permissionIds.includes(permId);
+                        return (
+                          <button
+                            key={permId}
+                            type="button"
+                            role="switch"
+                            aria-checked={checked}
+                            onClick={() => toggleFormPermission(permId)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] border cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {perm.action}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </form>
       </Modal>
