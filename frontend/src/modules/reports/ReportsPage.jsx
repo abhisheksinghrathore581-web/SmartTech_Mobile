@@ -50,8 +50,15 @@ function splitTaxByState(partyState, storeState, taxAmount) {
 }
 
 export function ReportsPage() {
-  const { state: erpState, moduleSubIntent, clearIntent, can } = useERP();
+  const { state: erpState, moduleSubIntent, clearIntent, can, hasPermission } = useERP();
   const [tab, setTab] = useState('sales');
+
+  const canReadDashboard = hasPermission('dashboard', 'read');
+  const canReadSales = hasPermission('sales', 'read');
+  const canReadSalesReturns = hasPermission('sales_return', 'read');
+  const canReadPurchases = hasPermission('purchase', 'read');
+  const canReadPurchaseReturns = hasPermission('purchase_return', 'read');
+  const canReadProducts = hasPermission('product', 'read');
 
   const [dashboard, setDashboard] = useState(null);
   const [sales, setSales] = useState([]);
@@ -74,12 +81,12 @@ export function ReportsPage() {
         prRows,
         prodRows,
       ] = await Promise.all([
-        api.dashboard.get().catch(() => null),
-        fetchAllPages(api.sales).catch(() => []),
-        fetchAllPages(api.salesReturns).catch(() => []),
-        fetchAllPages(api.purchases).catch(() => []),
-        fetchAllPages(api.purchaseReturns).catch(() => []),
-        fetchAllPages(api.products).catch(() => []),
+        canReadDashboard ? api.dashboard.get().catch(() => null) : Promise.resolve(null),
+        canReadSales ? fetchAllPages(api.sales).catch(() => []) : Promise.resolve([]),
+        canReadSalesReturns ? fetchAllPages(api.salesReturns).catch(() => []) : Promise.resolve([]),
+        canReadPurchases ? fetchAllPages(api.purchases).catch(() => []) : Promise.resolve([]),
+        canReadPurchaseReturns ? fetchAllPages(api.purchaseReturns).catch(() => []) : Promise.resolve([]),
+        canReadProducts ? fetchAllPages(api.products).catch(() => []) : Promise.resolve([]),
       ]);
 
       setDashboard(dashRes?.data || null);
@@ -93,18 +100,35 @@ export function ReportsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadDashboard, canReadSales, canReadSalesReturns, canReadPurchases, canReadPurchaseReturns, canReadProducts]);
 
   useEffect(() => {
     loadReportsData();
   }, [loadReportsData]);
 
+  const visibleTabs = useMemo(() => {
+    const list = [];
+    if (canReadSales) list.push({ key: 'sales', label: 'Sales Register' });
+    if (canReadSales || canReadPurchases) list.push({ key: 'gst', label: 'GST Summary' });
+    if (canReadDashboard) list.push({ key: 'pnl', label: 'Profit & Loss' });
+    if (canReadProducts) list.push({ key: 'inventory', label: 'Inventory Valuation' });
+    return list;
+  }, [canReadSales, canReadPurchases, canReadDashboard, canReadProducts]);
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.key === tab)) {
+      setTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, tab]);
+
   useEffect(() => {
     if (moduleSubIntent === 'gst') {
-      setTab('gst');
+      if (canReadSales || canReadPurchases) {
+        setTab('gst');
+      }
       clearIntent();
     }
-  }, [moduleSubIntent, clearIntent]);
+  }, [moduleSubIntent, canReadSales, canReadPurchases, clearIntent]);
 
   const storeState = dashboard?.tenant?.state || erpState?.tenant?.state || 'Gujarat';
   const financialYear = erpState?.settings?.financialYear || '2026-27';
@@ -255,12 +279,7 @@ export function ReportsPage() {
       <PageHeader
         title="Reports & Analytics"
         subtitle={`Live financial, GST (GSTR-1/3B style), Profit & Loss, and stock valuation reports · FY ${financialYear}`}
-        tabs={[
-          { key: 'sales', label: 'Sales Register' },
-          { key: 'gst', label: 'GST Summary' },
-          { key: 'pnl', label: 'Profit & Loss' },
-          { key: 'inventory', label: 'Inventory Valuation' },
-        ]}
+        tabs={visibleTabs}
         activeTab={tab}
         onTabChange={setTab}
         actions={
@@ -274,7 +293,7 @@ export function ReportsPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
-            {can('reports', 'export') && tab !== 'pnl' && (
+            {can('reports', 'export') && tab !== 'pnl' && visibleTabs.length > 0 && (
               <button
                 type="button"
                 onClick={exportCurrent}

@@ -106,7 +106,14 @@ function normalizeImei(im) {
 }
 
 export function WarrantyPage() {
-  const { can, requestConfirm, notify } = useERP();
+  const { hasPermission, requestConfirm, notify } = useERP();
+  const canReadJobs = hasPermission('service_job', 'read');
+  const canCreateJob = hasPermission('service_job', 'create');
+  const canEditJob = hasPermission('service_job', 'update');
+  const canDeleteJob = hasPermission('service_job', 'delete');
+  const canReadImeis = hasPermission('imei', 'read');
+  const canReadCustomers = hasPermission('customer', 'read');
+  const canReadStaff = hasPermission('staff', 'read');
   const [jobs, setJobs] = useState([]);
   const [imeis, setImeis] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -128,23 +135,32 @@ export function WarrantyPage() {
     setLoading(true);
     setLoadError('');
     try {
-      const [jobRows, imeiRows, custRows, stfRows] = await Promise.all([
-        fetchAllPages(api.serviceJobs),
-        fetchAllPages(api.imeis).catch(() => []),
-        fetchAllPages(api.customers).catch(() => []),
-        fetchAllPages(api.staff, { isActive: true }).catch(() => []),
+      const results = await Promise.allSettled([
+        canReadJobs ? fetchAllPages(api.serviceJobs) : Promise.resolve([]),
+        canReadImeis ? fetchAllPages(api.imeis) : Promise.resolve([]),
+        canReadCustomers ? fetchAllPages(api.customers) : Promise.resolve([]),
+        canReadStaff ? fetchAllPages(api.staff, { isActive: true }) : Promise.resolve([]),
       ]);
+
+      const [jobRes, imeiRes, custRes, stfRes] = results;
+      const jobRows = jobRes.status === 'fulfilled' ? jobRes.value : [];
+      const imeiRows = imeiRes.status === 'fulfilled' ? imeiRes.value : [];
+      const custRows = custRes.status === 'fulfilled' ? custRes.value : [];
+      const stfRows = stfRes.status === 'fulfilled' ? stfRes.value : [];
 
       setJobs(jobRows.map(normalizeServiceJob));
       setImeis(imeiRows.map(normalizeImei));
       setCustomers(custRows.map((c) => ({ ...c, id: String(c._id) })));
       setStaffList(stfRows.map((s) => ({ ...s, id: String(s._id) })));
-    } catch (err) {
-      setLoadError(extractApiError(err, 'Failed to load service jobs from database.'));
+
+      const nonAuthErr = results.find((r) => r.status === 'rejected' && r.reason?.status !== 403);
+      if (nonAuthErr) {
+        setLoadError(extractApiError(nonAuthErr.reason, 'Failed to load service jobs from database.'));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadJobs, canReadImeis, canReadCustomers, canReadStaff]);
 
   useEffect(() => {
     loadWarrantyData();
@@ -351,7 +367,7 @@ export function WarrantyPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
-            {can('warranty', 'create') && (
+            {canCreateJob && (
               <button
                 type="button"
                 onClick={() => openNewJob()}
@@ -414,83 +430,85 @@ export function WarrantyPage() {
       </div>
 
       {/* IMEI Warranty Eligibility Checker */}
-      <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-4 sm:p-5 mb-5">
-        <form onSubmit={handleLookup} className="flex flex-col sm:flex-row sm:items-center gap-3">
-          <div className="text-[14px] font-semibold text-slate-900 shrink-0">IMEI Warranty Lookup</div>
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={imeiLookup}
-              onChange={(e) => setImeiLookup(e.target.value.replace(/\D/g, '').slice(0, 15))}
-              placeholder="Enter 15-digit IMEI number..."
-              className="w-full h-10 pl-9.5 pr-3 text-[13.5px] font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-[#2563EB] transition-colors"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={lookupLoading}
-            className="px-4 h-10 text-[13.5px] font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer shrink-0 disabled:opacity-60 transition-colors"
-          >
-            {lookupLoading ? 'Checking...' : 'Check Warranty'}
-          </button>
-          {soldSampleImei && (
+      {canReadImeis && (
+        <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-4 sm:p-5 mb-5">
+          <form onSubmit={handleLookup} className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="text-[14px] font-semibold text-slate-900 shrink-0">IMEI Warranty Lookup</div>
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={imeiLookup}
+                onChange={(e) => setImeiLookup(e.target.value.replace(/\D/g, '').slice(0, 15))}
+                placeholder="Enter 15-digit IMEI number..."
+                className="w-full h-10 pl-9.5 pr-3 text-[13.5px] font-mono bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-[#2563EB] transition-colors"
+              />
+            </div>
             <button
-              type="button"
-              onClick={() => {
-                setImeiLookup(soldSampleImei.imeiNumber);
-                evaluateLookupRecord(soldSampleImei);
-              }}
-              className="text-[12.5px] font-medium text-[#2563EB] hover:underline cursor-pointer shrink-0 text-left sm:text-center"
+              type="submit"
+              disabled={lookupLoading}
+              className="px-4 h-10 text-[13.5px] font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer shrink-0 disabled:opacity-60 transition-colors"
             >
-              Try sold IMEI
+              {lookupLoading ? 'Checking...' : 'Check Warranty'}
             </button>
-          )}
-        </form>
-
-        {lookupResult && (
-          <div className="mt-3 pt-3 border-t border-slate-100 text-[13px]">
-            {lookupResult.notFound ? (
-              <span className="text-red-700">No inventory record found for IMEI {lookupResult.query}.</span>
-            ) : (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <div className="font-medium text-slate-900">
-                    {lookupResult.rec.productName} {lookupResult.rec.variant ? `(${lookupResult.rec.variant})` : ''} ·{' '}
-                    <span className="font-mono text-[12px]">{lookupResult.rec.imeiNumber}</span>
-                  </div>
-                  <div className="text-[12px] text-slate-600">
-                    Status: <StatusText status={lookupResult.rec.status} />
-                    {lookupResult.rec.invoiceNumber && (
-                      <>
-                        {' · '}Invoice: <span className="font-mono">{lookupResult.rec.invoiceNumber}</span> · Customer:{' '}
-                        {lookupResult.rec.customerName} · Sold: {formatDate(lookupResult.rec.saleDate)}
-                      </>
-                    )}
-                    {lookupResult.rec.warrantyExpiry && (
-                      <>
-                        {' · '}Warranty till <strong>{formatDate(lookupResult.rec.warrantyExpiry)}</strong>{' '}
-                        <span className={lookupResult.inWarranty ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
-                          ({lookupResult.inWarranty ? 'Eligible' : 'Expired'})
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
-                {can('warranty', 'create') && (
-                  <button
-                    type="button"
-                    onClick={() => openNewJob(lookupResult.rec, lookupResult.inWarranty)}
-                    className="px-3 py-1.5 text-[12.5px] font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer shrink-0"
-                  >
-                    Create Service Job
-                  </button>
-                )}
-              </div>
+            {soldSampleImei && (
+              <button
+                type="button"
+                onClick={() => {
+                  setImeiLookup(soldSampleImei.imeiNumber);
+                  evaluateLookupRecord(soldSampleImei);
+                }}
+                className="text-[12.5px] font-medium text-[#2563EB] hover:underline cursor-pointer shrink-0 text-left sm:text-center"
+              >
+                Try sold IMEI
+              </button>
             )}
-          </div>
-        )}
-      </div>
+          </form>
+
+          {lookupResult && (
+            <div className="mt-3 pt-3 border-t border-slate-100 text-[13px]">
+              {lookupResult.notFound ? (
+                <span className="text-red-700">No inventory record found for IMEI {lookupResult.query}.</span>
+              ) : (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="font-medium text-slate-900">
+                      {lookupResult.rec.productName} {lookupResult.rec.variant ? `(${lookupResult.rec.variant})` : ''} ·{' '}
+                      <span className="font-mono text-[12px]">{lookupResult.rec.imeiNumber}</span>
+                    </div>
+                    <div className="text-[12px] text-slate-600">
+                      Status: <StatusText status={lookupResult.rec.status} />
+                      {lookupResult.rec.invoiceNumber && (
+                        <>
+                          {' · '}Invoice: <span className="font-mono">{lookupResult.rec.invoiceNumber}</span> · Customer:{' '}
+                          {lookupResult.rec.customerName} · Sold: {formatDate(lookupResult.rec.saleDate)}
+                        </>
+                      )}
+                      {lookupResult.rec.warrantyExpiry && (
+                        <>
+                          {' · '}Warranty till <strong>{formatDate(lookupResult.rec.warrantyExpiry)}</strong>{' '}
+                          <span className={lookupResult.inWarranty ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
+                            ({lookupResult.inWarranty ? 'Eligible' : 'Expired'})
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {canCreateJob && (
+                    <button
+                      type="button"
+                      onClick={() => openNewJob(lookupResult.rec, lookupResult.inWarranty)}
+                      className="px-3 py-1.5 text-[12.5px] font-medium text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer shrink-0"
+                    >
+                      Create Service Job
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Service Jobs Table */}
       <DataTable
@@ -575,14 +593,14 @@ export function WarrantyPage() {
             ),
           },
           { key: 'status', label: 'Status', render: (r) => <StatusText status={r.status} /> },
-          {
+          (canEditJob || canDeleteJob) && {
             key: 'actions',
             label: 'Actions',
             sortable: false,
             align: 'right',
             render: (r) => (
               <div className="inline-flex items-center gap-1">
-                {can('warranty', 'edit') && (
+                {canEditJob && (
                   <button
                     type="button"
                     onClick={() => openEditJob(r)}
@@ -592,7 +610,7 @@ export function WarrantyPage() {
                     <Pencil className="w-4 h-4" />
                   </button>
                 )}
-                {can('warranty', 'delete') && (
+                {canDeleteJob && (
                   <button
                     type="button"
                     onClick={() => handleDeleteJob(r)}
@@ -605,7 +623,7 @@ export function WarrantyPage() {
               </div>
             ),
           },
-        ]}
+        ].filter(Boolean)}
       />
 
       {/* Service Job Modal */}

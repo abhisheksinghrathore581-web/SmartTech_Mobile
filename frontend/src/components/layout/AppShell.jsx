@@ -41,7 +41,7 @@ export const NAV_ITEMS = [
 ];
 
 export function AppShell({ children }) {
-  const { state, currentUser, dashboardData, activeModule, navigate, can, logout } = useERP();
+  const { state, currentUser, dashboardData, activeModule, navigate, can, hasPermission, logout } = useERP();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -234,7 +234,7 @@ export function AppShell({ children }) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {can('sales', 'create') && (
+            {hasPermission('sales', 'create') && (
               <button
                 type="button"
                 onClick={() => navigate('sales', 'new_pos')}

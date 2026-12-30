@@ -208,7 +208,17 @@ function normalizeProduct(p) {
 }
 
 export function PurchasesPage() {
-  const { state: erpState, currentUser, moduleSubIntent, clearIntent, can, requestConfirm, notify } = useERP();
+  const { state: erpState, currentUser, moduleSubIntent, clearIntent, can, hasPermission, requestConfirm, notify } = useERP();
+
+  const canReadPurchases = hasPermission('purchase', 'read');
+  const canCreatePurchase = hasPermission('purchase', 'create');
+  const canEditPurchase = hasPermission('purchase', 'update');
+  const canReadReturns = hasPermission('purchase_return', 'read');
+  const canCreateReturn = hasPermission('purchase_return', 'create');
+  const canReadSuppliers = hasPermission('supplier', 'read');
+  const canReadProducts = hasPermission('product', 'read');
+  const canCreatePayment = hasPermission('payment', 'create');
+  const canReadPayments = hasPermission('payment', 'read');
 
   const [tab, setTab] = useState('bills');
   const [purchases, setPurchases] = useState([]);
@@ -283,22 +293,41 @@ export function PurchasesPage() {
     setLoading(true);
     setLoadError('');
     try {
-      const [poRows, retRows, supRows, prodRows] = await Promise.all([
-        fetchAllPages(api.purchases),
-        fetchAllPages(api.purchaseReturns).catch(() => []),
-        fetchAllPages(api.suppliers).catch(() => []),
-        fetchAllPages(api.products).catch(() => []),
+      const [poRes, retRes, supRes, prodRes] = await Promise.allSettled([
+        canReadPurchases ? fetchAllPages(api.purchases) : Promise.resolve([]),
+        canReadReturns ? fetchAllPages(api.purchaseReturns) : Promise.resolve([]),
+        canReadSuppliers ? fetchAllPages(api.suppliers) : Promise.resolve([]),
+        canReadProducts ? fetchAllPages(api.products) : Promise.resolve([]),
       ]);
+
+      const primaryErrors = [];
+      if (canReadPurchases && poRes.status === 'rejected' && poRes.reason?.status !== 403) {
+        primaryErrors.push(extractApiError(poRes.reason, 'Failed to load purchase bills.'));
+      }
+      if (canReadReturns && retRes.status === 'rejected' && retRes.reason?.status !== 403) {
+        primaryErrors.push(extractApiError(retRes.reason, 'Failed to load purchase returns.'));
+      }
+      if (primaryErrors.length > 0) {
+        setLoadError(primaryErrors[0]);
+      }
+
+      const poRows = poRes.status === 'fulfilled' ? poRes.value || [] : [];
+      const retRows = retRes.status === 'fulfilled' ? retRes.value || [] : [];
+      const supRows = supRes.status === 'fulfilled' ? supRes.value || [] : [];
+      const prodRows = prodRes.status === 'fulfilled' ? prodRes.value || [] : [];
+
       setPurchases(poRows.map(normalizePurchase));
       setPurchaseReturns(retRows.map(normalizePurchaseReturn));
       setSuppliers(supRows.map(normalizeSupplier));
       setProducts(prodRows.map(normalizeProduct));
     } catch (err) {
-      setLoadError(extractApiError(err, 'Failed to load purchases from database.'));
+      if (err?.status !== 403) {
+        setLoadError(extractApiError(err, 'Failed to load purchases from database.'));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadPurchases, canReadReturns, canReadSuppliers, canReadProducts]);
 
   useEffect(() => {
     loadPurchaseData();
@@ -325,10 +354,12 @@ export function PurchasesPage() {
 
   useEffect(() => {
     if (moduleSubIntent === 'new_purchase' && !loading) {
-      openNewPurchase(suppliers, purchases);
+      if (canCreatePurchase) {
+        openNewPurchase(suppliers, purchases);
+      }
       clearIntent();
     }
-  }, [moduleSubIntent, loading, suppliers, purchases, openNewPurchase, clearIntent]);
+  }, [moduleSubIntent, loading, suppliers, purchases, canCreatePurchase, openNewPurchase, clearIntent]);
 
   const summary = useMemo(() => {
     const confirmed = purchases.filter((p) =>
@@ -644,7 +675,7 @@ export function PurchasesPage() {
         : await api.purchases.create(payload);
       const savedPo = res?.data;
 
-      const initialPaid = Number(form.initialPaid) || 0;
+      const initialPaid = canCreatePayment ? Number(form.initialPaid) || 0 : 0;
       if (status === 'received' && initialPaid > 0 && savedPo?._id) {
         const allocAmount = round2(Math.min(initialPaid, Number(savedPo.grandTotal || 0)));
         if (allocAmount > 0) {
@@ -797,23 +828,12 @@ export function PurchasesPage() {
     }
   };
 
-  const canPaySupplier = useMemo(() => {
-    if (!currentUser) return false;
-    if (currentUser.role === 'Super Admin' || currentUser.isPlatformSuperAdmin) return true;
-    if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
-      return currentUser.permissions.includes('payment:create');
-    }
-    return can('accounts', 'create');
-  }, [currentUser, can]);
+  const canPaySupplier = canCreatePayment;
 
   const openPayModal = useCallback(
     async (po = null) => {
       setPayError('');
       let generatedVoucher = `PAY-${Date.now().toString().slice(-6)}`;
-      const canReadPayments =
-        currentUser?.isPlatformSuperAdmin ||
-        !currentUser?.backendAuthenticated ||
-        Boolean(currentUser?.permissions?.includes('payment:read'));
 
       if (canReadPayments) {
         try {
@@ -1075,15 +1095,29 @@ export function PurchasesPage() {
     }
   };
 
+  const visibleTabs = useMemo(() => {
+    const list = [];
+    if (canReadPurchases) {
+      list.push({ key: 'bills', label: 'Purchase Bills', count: purchases.length });
+    }
+    if (canReadReturns) {
+      list.push({ key: 'returns', label: 'Purchase Returns (Debit Notes)', count: purchaseReturns.length });
+    }
+    return list;
+  }, [canReadPurchases, canReadReturns, purchases.length, purchaseReturns.length]);
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.key === tab)) {
+      setTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, tab]);
+
   return (
     <div>
       <PageHeader
         title="Purchase Management"
         subtitle="Record supplier GST bills, register IMEI serial numbers into stock, and process purchase returns"
-        tabs={[
-          { key: 'bills', label: 'Purchase Bills', count: purchases.length },
-          { key: 'returns', label: 'Purchase Returns (Debit Notes)', count: purchaseReturns.length },
-        ]}
+        tabs={visibleTabs}
         activeTab={tab}
         onTabChange={setTab}
         actions={
@@ -1127,7 +1161,7 @@ export function PurchasesPage() {
                 )}
               </button>
             )}
-            {can('purchases', 'create') && (
+            {canCreatePurchase && (
               <button
                 type="button"
                 onClick={() => openNewPurchase()}
@@ -1155,41 +1189,47 @@ export function PurchasesPage() {
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4 mb-5">
-        <StatCard
-          label="Confirmed Purchases"
-          value={formatINR(summary.total)}
-          subtext={`${summary.count} bills · ${summary.drafts} draft`}
-          icon={ShoppingBag}
-          tone="primary"
-          loading={loading && purchases.length === 0}
-        />
-        <StatCard
-          label="Supplier Paid"
-          value={formatINR(summary.paid)}
-          subtext="Linked payments settled"
-          icon={CheckCircle2}
-          tone="success"
-          loading={loading && purchases.length === 0}
-        />
-        <StatCard
-          label="Payable Balance"
-          value={formatINR(summary.due)}
-          subtext="Pending to distributors"
-          icon={Wallet}
-          tone={summary.due > 0 ? 'warning' : 'success'}
-          loading={loading && purchases.length === 0}
-        />
-        <StatCard
-          label="Debit Notes"
-          value={String(purchaseReturns.length)}
-          subtext="Purchase returns recorded"
-          icon={RotateCcw}
-          tone="neutral"
-          loading={loading && purchaseReturns.length === 0}
-        />
+        {canReadPurchases && (
+          <>
+            <StatCard
+              label="Confirmed Purchases"
+              value={formatINR(summary.total)}
+              subtext={`${summary.count} bills · ${summary.drafts} draft`}
+              icon={ShoppingBag}
+              tone="primary"
+              loading={loading && purchases.length === 0}
+            />
+            <StatCard
+              label="Supplier Paid"
+              value={formatINR(summary.paid)}
+              subtext="Linked payments settled"
+              icon={CheckCircle2}
+              tone="success"
+              loading={loading && purchases.length === 0}
+            />
+            <StatCard
+              label="Payable Balance"
+              value={formatINR(summary.due)}
+              subtext="Pending to distributors"
+              icon={Wallet}
+              tone={summary.due > 0 ? 'warning' : 'success'}
+              loading={loading && purchases.length === 0}
+            />
+          </>
+        )}
+        {canReadReturns && (
+          <StatCard
+            label="Debit Notes"
+            value={String(purchaseReturns.length)}
+            subtext="Purchase returns recorded"
+            icon={RotateCcw}
+            tone="neutral"
+            loading={loading && purchaseReturns.length === 0}
+          />
+        )}
       </div>
 
-      {tab === 'bills' && (
+      {canReadPurchases && tab === 'bills' && (
         <DataTable
           data={purchases}
           loading={loading}
@@ -1318,7 +1358,7 @@ export function PurchasesPage() {
                   >
                     <Eye className="w-3.5 h-3.5" />
                   </button>
-                  {r.status === 'draft' && can('purchases', 'edit') && (
+                  {r.status === 'draft' && canEditPurchase && (
                     <button
                       type="button"
                       onClick={() => openEditDraft(r)}
@@ -1328,7 +1368,7 @@ export function PurchasesPage() {
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {['received', 'partially_returned'].includes(r.status) && can('purchases', 'return') && (
+                  {['received', 'partially_returned'].includes(r.status) && canCreateReturn && (
                     <button
                       type="button"
                       onClick={() => openReturnModal(r)}
@@ -1338,7 +1378,7 @@ export function PurchasesPage() {
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {['draft', 'received'].includes(r.status) && can('purchases', 'cancel') && (
+                  {['draft', 'received'].includes(r.status) && canEditPurchase && (
                     <button
                       type="button"
                       onClick={() => handleCancelPurchase(r)}
@@ -1355,7 +1395,7 @@ export function PurchasesPage() {
         />
       )}
 
-      {tab === 'returns' && (
+      {canReadReturns && tab === 'returns' && (
         <DataTable
           data={purchaseReturns}
           loading={loading}
@@ -1446,15 +1486,17 @@ export function PurchasesPage() {
             >
               Cancel
             </button>
-            <button
-              type="button"
-              disabled={!form.items.length || saving}
-              onClick={() => handleSave('draft')}
-              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50 cursor-pointer transition-colors"
-            >
-              Save as Draft
-            </button>
-            {can('purchases', 'confirm') && (
+            {(form.id ? canEditPurchase : canCreatePurchase) && (
+              <button
+                type="button"
+                disabled={!form.items.length || saving}
+                onClick={() => handleSave('draft')}
+                className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-[13.5px] font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                Save as Draft
+              </button>
+            )}
+            {(form.id ? canEditPurchase : canCreatePurchase) && (
               <button
                 type="button"
                 disabled={!form.items.length || saving}
@@ -1724,31 +1766,33 @@ export function PurchasesPage() {
                   placeholder="Optional remarks..."
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Paid Immediately (₹)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={form.initialPaid}
-                    onChange={(e) => setForm({ ...form, initialPaid: e.target.value })}
-                    className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
-                  />
+              {canCreatePayment && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[12px] font-medium text-slate-700 mb-1">Paid Immediately (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={form.initialPaid}
+                      onChange={(e) => setForm({ ...form, initialPaid: e.target.value })}
+                      className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Mode</label>
+                    <Select
+                      value={form.paymentMode}
+                      onChange={(e) => setForm({ ...form, paymentMode: e.target.value })}
+                      className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
+                    >
+                      {PAYMENT_MODES.map((m) => (
+                        <option key={m.value} value={m.value}>{m.label}</option>
+                      ))}
+                    </Select>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-slate-700 mb-1">Payment Mode</label>
-                  <Select
-                    value={form.paymentMode}
-                    onChange={(e) => setForm({ ...form, paymentMode: e.target.value })}
-                    className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg bg-white"
-                  >
-                    {PAYMENT_MODES.map((m) => (
-                      <option key={m.value} value={m.value}>{m.label}</option>
-                    ))}
-                  </Select>
-                </div>
-              </div>
+              )}
             </div>
 
             <div className="md:col-span-5 bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-[13px] space-y-1.5 tabular-nums">
@@ -1802,7 +1846,7 @@ export function PurchasesPage() {
               >
                 Close
               </button>
-              {detailPo.balanceAmount > 0 && (
+              {detailPo.balanceAmount > 0 && canPaySupplier && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1816,7 +1860,7 @@ export function PurchasesPage() {
                   Pay Supplier ({formatINR(detailPo.balanceAmount)})
                 </button>
               )}
-              {detailPo.refundableAmount > 0 && (
+              {detailPo.refundableAmount > 0 && canPaySupplier && (
                 <button
                   type="button"
                   onClick={() => {

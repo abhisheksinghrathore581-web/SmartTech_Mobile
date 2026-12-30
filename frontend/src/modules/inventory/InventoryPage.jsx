@@ -48,8 +48,17 @@ async function fetchAllPages(resourceApi, baseParams = {}) {
 }
 
 export function InventoryPage() {
-  const { moduleSubIntent, clearIntent, can, notify } = useERP();
+  const { moduleSubIntent, clearIntent, hasPermission, notify } = useERP();
   const [tab, setTab] = useState('stock');
+
+  const canReadProducts = hasPermission('product', 'read');
+  const canReadBrands = hasPermission('brand', 'read');
+  const canReadCategories = hasPermission('category', 'read');
+  const canReadImei = hasPermission('imei', 'read');
+  const canReadAdjustments = hasPermission('stock_adjustment', 'read');
+  const canReadStockMovements = hasPermission('stock_movement', 'read');
+  const canCreateAdjustment = hasPermission('stock_adjustment', 'create');
+  const canReadStockOverview = canReadProducts && (canReadStockMovements || canReadAdjustments);
 
   const [products, setProducts] = useState([]);
   const [brands, setBrands] = useState([]);
@@ -70,13 +79,20 @@ export function InventoryPage() {
     setLoading(true);
     setLoadError('');
     try {
-      const [prodRows, brandRows, catRows, imeiRows, adjRows] = await Promise.all([
-        fetchAllPages(api.products).catch(() => []),
-        fetchAllPages(api.brands).catch(() => []),
-        fetchAllPages(api.categories).catch(() => []),
-        fetchAllPages(api.imeis).catch(() => []),
-        fetchAllPages(api.stockAdjustments).catch(() => []),
+      const results = await Promise.allSettled([
+        canReadStockOverview ? fetchAllPages(api.products) : Promise.resolve([]),
+        canReadStockOverview && canReadBrands ? fetchAllPages(api.brands) : Promise.resolve([]),
+        canReadStockOverview && canReadCategories ? fetchAllPages(api.categories) : Promise.resolve([]),
+        canReadImei ? fetchAllPages(api.imeis) : Promise.resolve([]),
+        canReadAdjustments ? fetchAllPages(api.stockAdjustments) : Promise.resolve([]),
       ]);
+
+      const [prodRes, brandRes, catRes, imeiRes, adjRes] = results;
+      const prodRows = prodRes.status === 'fulfilled' ? prodRes.value : [];
+      const brandRows = brandRes.status === 'fulfilled' ? brandRes.value : [];
+      const catRows = catRes.status === 'fulfilled' ? catRes.value : [];
+      const imeiRows = imeiRes.status === 'fulfilled' ? imeiRes.value : [];
+      const adjRows = adjRes.status === 'fulfilled' ? adjRes.value : [];
 
       setProducts(
         prodRows.map((p) => ({
@@ -116,12 +132,15 @@ export function InventoryPage() {
           userName: a.userName || a.userId?.email || '-',
         }))
       );
-    } catch (err) {
-      setLoadError(extractApiError(err, 'Failed to load inventory data from database.'));
+
+      const nonAuthErr = results.find((r) => r.status === 'rejected' && r.reason?.status !== 403);
+      if (nonAuthErr) {
+        setLoadError(extractApiError(nonAuthErr.reason, 'Failed to load inventory data from database.'));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadStockOverview, canReadBrands, canReadCategories, canReadImei, canReadAdjustments]);
 
   useEffect(() => {
     loadInventory();
@@ -129,10 +148,12 @@ export function InventoryPage() {
 
   useEffect(() => {
     if (moduleSubIntent === 'imei') {
-      setTab('imei');
+      if (canReadImei) {
+        setTab('imei');
+      }
       clearIntent();
     }
-  }, [moduleSubIntent, clearIntent]);
+  }, [moduleSubIntent, canReadImei, clearIntent]);
 
   const brandMap = useMemo(() => new Map(brands.map((b) => [b.id, b.name])), [brands]);
   const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
@@ -228,17 +249,35 @@ export function InventoryPage() {
     );
   };
 
+  const visibleTabs = useMemo(() => {
+    const list = [];
+    if (canReadStockOverview) {
+      list.push({ key: 'stock', label: 'Stock Summary', count: stockRows.length });
+    }
+    if (canReadImei) {
+      list.push({ key: 'imei', label: 'IMEI Serial Registry', count: imeis.length });
+    }
+    if (canReadStockOverview) {
+      list.push({ key: 'low', label: 'Low Stock Alerts', count: lowStockRows.length });
+    }
+    if (canReadAdjustments) {
+      list.push({ key: 'adjustments', label: 'Adjustment Log', count: stockAdjustments.length });
+    }
+    return list;
+  }, [canReadStockOverview, canReadImei, canReadAdjustments, stockRows.length, imeis.length, lowStockRows.length, stockAdjustments.length]);
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.key === tab)) {
+      setTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, tab]);
+
   return (
     <div>
       <PageHeader
         title="Inventory Management"
         subtitle="Real-time SKU stock counts and individual 15-digit IMEI lifecycle tracking"
-        tabs={[
-          { key: 'stock', label: 'Stock Summary', count: stockRows.length },
-          { key: 'imei', label: 'IMEI Serial Registry', count: imeis.length },
-          { key: 'low', label: 'Low Stock Alerts', count: lowStockRows.length },
-          { key: 'adjustments', label: 'Adjustment Log', count: stockAdjustments.length },
-        ]}
+        tabs={visibleTabs}
         activeTab={tab}
         onTabChange={setTab}
         actions={
@@ -252,14 +291,16 @@ export function InventoryPage() {
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
-            <button
-              type="button"
-              onClick={exportStockCSV}
-              className="min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-            >
-              <Download className="w-4 h-4 text-slate-500" />
-              <span>Export Stock CSV</span>
-            </button>
+            {canReadStockOverview && (
+              <button
+                type="button"
+                onClick={exportStockCSV}
+                className="min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-[13px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-slate-500" />
+                <span>Export Stock CSV</span>
+              </button>
+            )}
           </div>
         }
       />
@@ -278,42 +319,50 @@ export function InventoryPage() {
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4 mb-5">
-        <StatCard
-          label="Stock Valuation (Cost)"
-          value={formatINR(totalValue)}
-          subtext="Across active catalog"
-          icon={Boxes}
-          tone="info"
-          loading={loading && products.length === 0}
-        />
-        <StatCard
-          label="Total Units Available"
-          value={String(totalUnits)}
-          subtext="Phones + Accessories"
-          icon={PackageCheck}
-          tone="primary"
-          loading={loading && products.length === 0}
-        />
-        <StatCard
-          label="IMEIs In Stock"
-          value={String(imeisInStock)}
-          subtext={`${imeisSold} sold`}
-          icon={Smartphone}
-          tone="success"
-          loading={loading && imeis.length === 0}
-        />
-        <StatCard
-          label="Reorder Alerts"
-          value={String(lowStockRows.length)}
-          subtext="At or below threshold"
-          icon={AlertTriangle}
-          tone={lowStockRows.length > 0 ? 'warning' : 'success'}
-          loading={loading && products.length === 0}
-          onClick={() => setTab('low')}
-        />
+        {canReadStockOverview && (
+          <>
+            <StatCard
+              label="Stock Valuation (Cost)"
+              value={formatINR(totalValue)}
+              subtext="Across active catalog"
+              icon={Boxes}
+              tone="info"
+              loading={loading && products.length === 0}
+            />
+            <StatCard
+              label="Total Units Available"
+              value={String(totalUnits)}
+              subtext="Phones + Accessories"
+              icon={PackageCheck}
+              tone="primary"
+              loading={loading && products.length === 0}
+            />
+          </>
+        )}
+        {canReadImei && (
+          <StatCard
+            label="IMEIs In Stock"
+            value={String(imeisInStock)}
+            subtext={`${imeisSold} sold`}
+            icon={Smartphone}
+            tone="success"
+            loading={loading && imeis.length === 0}
+          />
+        )}
+        {canReadStockOverview && (
+          <StatCard
+            label="Reorder Alerts"
+            value={String(lowStockRows.length)}
+            subtext="At or below threshold"
+            icon={AlertTriangle}
+            tone={lowStockRows.length > 0 ? 'warning' : 'success'}
+            loading={loading && products.length === 0}
+            onClick={() => setTab('low')}
+          />
+        )}
       </div>
 
-      {tab === 'stock' && (
+      {tab === 'stock' && canReadStockOverview && (
         <DataTable
           data={stockRows}
           loading={loading}
@@ -371,7 +420,7 @@ export function InventoryPage() {
               sortable: false,
               align: 'right',
               render: (r) =>
-                !r.trackImei && can('inventory', 'adjust') ? (
+                !r.trackImei && canCreateAdjustment ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -394,7 +443,7 @@ export function InventoryPage() {
         />
       )}
 
-      {tab === 'imei' && (
+      {tab === 'imei' && canReadImei && (
         <DataTable
           data={imeis}
           loading={loading}
@@ -478,7 +527,7 @@ export function InventoryPage() {
         />
       )}
 
-      {tab === 'low' && (
+      {tab === 'low' && canReadStockOverview && (
         <DataTable
           data={lowStockRows}
           loading={loading}
@@ -501,7 +550,7 @@ export function InventoryPage() {
         />
       )}
 
-      {tab === 'adjustments' && (
+      {tab === 'adjustments' && canReadAdjustments && (
         <DataTable
           data={stockAdjustments}
           loading={loading}

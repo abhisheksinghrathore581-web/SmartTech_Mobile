@@ -65,7 +65,21 @@ export function DashboardPage() {
     refreshDashboard,
     navigate,
     can,
+    hasPermission,
   } = useERP();
+
+  const canReadSales = hasPermission('sales', 'read');
+  const canCreateSales = hasPermission('sales', 'create');
+  const canReadPurchases = hasPermission('purchase', 'read');
+  const canCreatePurchase = hasPermission('purchase', 'create');
+  const canReadProducts = hasPermission('product', 'read');
+  const canReadImei = hasPermission('imei', 'read');
+  const canReadCustomers = hasPermission('customer', 'read');
+  const canReadSuppliers = hasPermission('supplier', 'read');
+  const canReadPayments = hasPermission('payment', 'read');
+  const canCreatePayment = hasPermission('payment', 'create');
+  const canReadJobs = hasPermission('service_job', 'read');
+  const canReadReports = can('reports', 'view');
 
   useEffect(() => {
     refreshDashboard();
@@ -100,7 +114,7 @@ export function DashboardPage() {
               <RefreshCw className={`w-4 h-4 ${dashboardLoading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
-            {can('purchases', 'create') && (
+            {canCreatePurchase && (
               <button
                 type="button"
                 onClick={() => navigate('purchases', 'new_purchase')}
@@ -110,7 +124,7 @@ export function DashboardPage() {
                 <span>Add Purchase</span>
               </button>
             )}
-            {can('sales', 'create') && (
+            {canCreateSales && (
               <button
                 type="button"
                 onClick={() => navigate('sales', 'new_pos')}
@@ -139,7 +153,7 @@ export function DashboardPage() {
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4 mb-4">
-        {can('sales', 'view') && (
+        {canReadSales && (
           <StatCard
             label="Net Sales (FY 26-27)"
             value={formatINR(metrics.netSales)}
@@ -150,29 +164,35 @@ export function DashboardPage() {
             onClick={() => navigate('sales')}
           />
         )}
-        {(can('inventory', 'view') || can('master_data', 'view')) && (
+        {(canReadProducts || canReadImei) && (
           <StatCard
-            label="Inventory Valuation"
-            value={formatINR(metrics.stockValue)}
-            subtext={`${metrics.imeisInStock} IMEIs · ${metrics.totalStockUnits} total units`}
+            label={canReadProducts ? 'Inventory Valuation' : 'Tracked IMEIs'}
+            value={canReadProducts ? formatINR(metrics.stockValue) : String(metrics.imeisInStock)}
+            subtext={
+              canReadImei && canReadProducts
+                ? `${metrics.imeisInStock} IMEIs · ${metrics.totalStockUnits} total units`
+                : canReadProducts
+                  ? `${metrics.totalStockUnits} total units`
+                  : `${metrics.imeisSold} sold`
+            }
             icon={Boxes}
             tone="info"
             loading={isInitialLoading}
-            onClick={can('inventory', 'view') ? () => navigate('inventory') : () => navigate('master_data')}
+            onClick={can('inventory', 'view') ? () => navigate('inventory') : canReadProducts ? () => navigate('master_data') : undefined}
           />
         )}
-        {can('accounts', 'view') && (
+        {(canReadCustomers || canReadSuppliers || canReadPayments) && (
           <StatCard
             label="Customer Receivables"
             value={formatINR(metrics.totalReceivables)}
-            subtext={`Supplier payables: ${formatINR(metrics.totalPayables)}`}
+            subtext={canReadSuppliers ? `Supplier payables: ${formatINR(metrics.totalPayables)}` : 'Pending customer dues'}
             icon={Wallet}
             tone="warning"
             loading={isInitialLoading}
-            onClick={() => navigate('accounts')}
+            onClick={can('accounts', 'view') ? () => navigate('accounts') : undefined}
           />
         )}
-        {(can('reports', 'view') || can('sales', 'view') || can('accounts', 'view')) && (
+        {(canReadReports || canReadSales) && (
           <StatCard
             label="Estimated Net Profit"
             value={formatINR(metrics.netProfit)}
@@ -180,14 +200,14 @@ export function DashboardPage() {
             icon={CircleDollarSign}
             tone={metrics.netProfit >= 0 ? 'success' : 'danger'}
             loading={isInitialLoading}
-            onClick={can('reports', 'view') ? () => navigate('reports') : undefined}
+            onClick={canReadReports ? () => navigate('reports') : undefined}
           />
         )}
       </div>
 
       {/* Secondary Operational Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4 mb-6">
-        {can('sales', 'view') && (
+        {canReadSales && (
           <StatCard
             label="Today's Billing"
             value={formatINR(metrics.todaySales)}
@@ -198,7 +218,7 @@ export function DashboardPage() {
             onClick={() => navigate('sales')}
           />
         )}
-        {can('purchases', 'view') && (
+        {canReadPurchases && (
           <StatCard
             label="Net Purchases"
             value={formatINR(metrics.netPurchases)}
@@ -209,7 +229,7 @@ export function DashboardPage() {
             onClick={() => navigate('purchases')}
           />
         )}
-        {(can('reports', 'view') || can('sales', 'view') || can('purchases', 'view')) && (
+        {(canReadReports || canReadSales || canReadPurchases) && (
           <StatCard
             label="Net GST Payable"
             value={formatINR(metrics.netGstPayable)}
@@ -217,23 +237,29 @@ export function DashboardPage() {
             icon={FileSpreadsheet}
             tone="warning"
             loading={isInitialLoading}
-            onClick={can('reports', 'view') ? () => navigate('reports', 'gst') : undefined}
+            onClick={canReadReports ? () => navigate('reports', 'gst') : undefined}
           />
         )}
-        {(can('warranty', 'view') || can('inventory', 'view')) && (
+        {(canReadJobs || canReadProducts) && (
           <StatCard
             label="Service & Low Stock"
-            value={`${metrics.activeWarranties} Jobs · ${metrics.lowStockProducts.length} Low`}
+            value={
+              canReadJobs && canReadProducts
+                ? `${metrics.activeWarranties} Jobs · ${metrics.lowStockProducts.length} Low`
+                : canReadJobs
+                  ? `${metrics.activeWarranties} Active Jobs`
+                  : `${metrics.lowStockProducts.length} Low Stock`
+            }
             subtext="Active repairs & reorder alerts"
             icon={ShieldCheck}
             tone={metrics.lowStockProducts.length > 0 ? 'danger' : 'success'}
             loading={isInitialLoading}
             onClick={() => {
-              if (metrics.activeWarranties > 0 && can('warranty', 'view')) {
+              if (metrics.activeWarranties > 0 && canReadJobs) {
                 navigate('warranty');
               } else if (can('inventory', 'view')) {
                 navigate('inventory');
-              } else if (can('warranty', 'view')) {
+              } else if (canReadJobs) {
                 navigate('warranty');
               }
             }}
@@ -362,8 +388,8 @@ export function DashboardPage() {
       {/* Bottom Tables Row */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Recent Invoices */}
-        {can('sales', 'view') && (
-          <div className={`${can('inventory', 'view') || can('master_data', 'view') || can('warranty', 'view') ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden`}>
+        {canReadSales && (
+          <div className={`${canReadProducts || canReadJobs ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden`}>
             <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-slate-200">
               <h2 className="text-[16px] font-semibold text-slate-900">Recent Invoices</h2>
               <button
@@ -465,9 +491,9 @@ export function DashboardPage() {
         )}
 
         {/* Side Alerts: Low Stock + Active Service Jobs */}
-        {(can('inventory', 'view') || can('master_data', 'view') || can('warranty', 'view')) && (
-          <div className={`${can('sales', 'view') ? 'lg:col-span-4' : 'lg:col-span-12'} space-y-5`}>
-            {(can('inventory', 'view') || can('master_data', 'view')) && (
+        {(canReadProducts || canReadJobs) && (
+          <div className={`${canReadSales ? 'lg:col-span-4' : 'lg:col-span-12'} space-y-5`}>
+            {canReadProducts && (
               <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
                 <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
                   <div className="flex items-center gap-2">
@@ -511,7 +537,7 @@ export function DashboardPage() {
               </div>
             )}
 
-            {can('warranty', 'view') && (
+            {canReadJobs && (
               <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
                 <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-200">
                   <div className="flex items-center gap-2">
@@ -550,10 +576,10 @@ export function DashboardPage() {
       </div>
 
       {/* Quick Module Launch Bar */}
-      {(can('sales', 'create') || can('inventory', 'view') || can('accounts', 'create') || can('reports', 'view')) && (
+      {(canCreateSales || canReadImei || (canCreatePayment && canReadCustomers) || canReadReports) && (
         <div className="mt-6 pt-5 border-t border-slate-200 flex flex-wrap items-center gap-2.5 text-[13px] text-slate-600">
           <span className="font-semibold text-slate-400 mr-1">Shortcuts:</span>
-          {can('sales', 'create') && (
+          {canCreateSales && (
             <button
               type="button"
               onClick={() => navigate('sales', 'new_pos')}
@@ -563,7 +589,7 @@ export function DashboardPage() {
               Open POS Billing
             </button>
           )}
-          {can('inventory', 'view') && (
+          {canReadImei && (
             <button
               type="button"
               onClick={() => navigate('inventory', 'imei')}
@@ -573,7 +599,7 @@ export function DashboardPage() {
               Lookup IMEI Serial
             </button>
           )}
-          {can('accounts', 'create') && (
+          {canCreatePayment && canReadCustomers && (
             <button
               type="button"
               onClick={() => navigate('accounts')}
@@ -582,7 +608,7 @@ export function DashboardPage() {
               Record Customer Receipt
             </button>
           )}
-          {can('reports', 'view') && (
+          {canReadReports && (
             <button
               type="button"
               onClick={() => navigate('reports', 'gst')}

@@ -21,8 +21,12 @@ function extractApiError(err, fallback = 'Operation failed.') {
 }
 
 export function SettingsPage() {
-  const { can, notify, refreshDashboard } = useERP();
-  const canEdit = can('settings', 'edit');
+  const { hasPermission, notify, refreshDashboard } = useERP();
+  const canReadTenant = hasPermission('tenant', 'read');
+  const canEditTenant = hasPermission('tenant', 'update');
+  const canReadSettings = hasPermission('tenant_setting', 'read');
+  const canEditSettings = hasPermission('tenant_setting', 'update');
+  const canEdit = canEditTenant || canEditSettings;
 
   const [tenantForm, setTenantForm] = useState({
     businessName: '',
@@ -53,12 +57,12 @@ export function SettingsPage() {
     setLoading(true);
     setLoadError('');
     try {
-      const [tenantRes, settingRes] = await Promise.all([
-        api.tenant.get(),
-        api.tenantSettings.get(),
+      const [tenantResult, settingResult] = await Promise.allSettled([
+        canReadTenant ? api.tenant.get() : Promise.resolve(null),
+        canReadSettings ? api.tenantSettings.get() : Promise.resolve(null),
       ]);
 
-      const t = tenantRes?.data;
+      const t = tenantResult.status === 'fulfilled' ? tenantResult.value?.data : null;
       if (t) {
         setTenantForm({
           businessName: t.businessName || '',
@@ -72,7 +76,7 @@ export function SettingsPage() {
         });
       }
 
-      const s = settingRes?.data;
+      const s = settingResult.status === 'fulfilled' ? settingResult.value?.data : null;
       if (s) {
         setSettingForm({
           currency: s.currency || 'INR',
@@ -83,12 +87,17 @@ export function SettingsPage() {
           invoiceTerms: s.invoiceTerms || '',
         });
       }
-    } catch (err) {
-      setLoadError(extractApiError(err, 'Failed to load store settings from database.'));
+
+      const nonAuthErr = [tenantResult, settingResult].find(
+        (r) => r.status === 'rejected' && r.reason?.status !== 403
+      );
+      if (nonAuthErr) {
+        setLoadError(extractApiError(nonAuthErr.reason, 'Failed to load store settings from database.'));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canReadTenant, canReadSettings]);
 
   useEffect(() => {
     loadSettings();
@@ -97,53 +106,65 @@ export function SettingsPage() {
   const handleSave = async (e) => {
     e.preventDefault();
     setFormError('');
+    if (!canEdit) return;
 
-    if (!String(tenantForm.businessName || '').trim()) {
-      setFormError('Business / shop name is required.');
-      return;
+    if (canEditTenant) {
+      if (!String(tenantForm.businessName || '').trim()) {
+        setFormError('Business / shop name is required.');
+        return;
+      }
+      if (!String(tenantForm.ownerName || '').trim()) {
+        setFormError('Owner name is required.');
+        return;
+      }
+      if (!String(tenantForm.email || '').trim()) {
+        setFormError('Store email is required.');
+        return;
+      }
+      if (!/^\d{10}$/.test(String(tenantForm.phone || '').trim())) {
+        setFormError('Enter a valid 10-digit store phone number.');
+        return;
+      }
+      if (!isValidGSTIN(tenantForm.gstin)) {
+        setFormError('Please enter a valid 15-character Indian GSTIN.');
+        return;
+      }
     }
-    if (!String(tenantForm.ownerName || '').trim()) {
-      setFormError('Owner name is required.');
-      return;
-    }
-    if (!String(tenantForm.email || '').trim()) {
-      setFormError('Store email is required.');
-      return;
-    }
-    if (!/^\d{10}$/.test(String(tenantForm.phone || '').trim())) {
-      setFormError('Enter a valid 10-digit store phone number.');
-      return;
-    }
-    if (!isValidGSTIN(tenantForm.gstin)) {
-      setFormError('Please enter a valid 15-character Indian GSTIN.');
-      return;
-    }
-    if (!String(settingForm.invoicePrefix || '').trim()) {
+    if (canEditSettings && !String(settingForm.invoicePrefix || '').trim()) {
       setFormError('Invoice prefix is required.');
       return;
     }
 
     setSaving(true);
     try {
-      await Promise.all([
-        api.tenant.update({
-          businessName: String(tenantForm.businessName).trim(),
-          ownerName: String(tenantForm.ownerName).trim(),
-          email: String(tenantForm.email).trim(),
-          phone: String(tenantForm.phone).trim(),
-          gstin: String(tenantForm.gstin || '').trim().toUpperCase(),
-          address: String(tenantForm.address || '').trim(),
-          state: tenantForm.state || '',
-        }),
-        api.tenantSettings.upsert({
-          currency: String(settingForm.currency || 'INR').trim().toUpperCase(),
-          timezone: String(settingForm.timezone || 'Asia/Kolkata').trim(),
-          dateFormat: String(settingForm.dateFormat || 'DD/MM/YYYY').trim(),
-          invoicePrefix: String(settingForm.invoicePrefix || 'INV').trim().toUpperCase(),
-          gstEnabled: Boolean(settingForm.gstEnabled),
-          invoiceTerms: String(settingForm.invoiceTerms || '').trim(),
-        }),
-      ]);
+      const updates = [];
+      if (canEditTenant) {
+        updates.push(
+          api.tenant.update({
+            businessName: String(tenantForm.businessName).trim(),
+            ownerName: String(tenantForm.ownerName).trim(),
+            email: String(tenantForm.email).trim(),
+            phone: String(tenantForm.phone).trim(),
+            gstin: String(tenantForm.gstin || '').trim().toUpperCase(),
+            address: String(tenantForm.address || '').trim(),
+            state: tenantForm.state || '',
+          })
+        );
+      }
+      if (canEditSettings) {
+        updates.push(
+          api.tenantSettings.upsert({
+            currency: String(settingForm.currency || 'INR').trim().toUpperCase(),
+            timezone: String(settingForm.timezone || 'Asia/Kolkata').trim(),
+            dateFormat: String(settingForm.dateFormat || 'DD/MM/YYYY').trim(),
+            invoicePrefix: String(settingForm.invoicePrefix || 'INV').trim().toUpperCase(),
+            gstEnabled: Boolean(settingForm.gstEnabled),
+            invoiceTerms: String(settingForm.invoiceTerms || '').trim(),
+          })
+        );
+      }
+
+      await Promise.all(updates);
 
       notify('Store profile and settings saved.', 'success');
       await Promise.all([loadSettings(), refreshDashboard()]);
@@ -234,6 +255,7 @@ export function SettingsPage() {
         )}
 
         {/* Business Details */}
+        {canReadTenant && (
         <section className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div className="flex items-center gap-2">
@@ -246,7 +268,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Business / Shop Name *</label>
               <input
-                disabled={!canEdit || loading}
+                disabled={!canEditTenant || loading}
                 type="text"
                 value={tenantForm.businessName}
                 onChange={(e) => setTenantForm({ ...tenantForm, businessName: e.target.value })}
@@ -256,7 +278,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Owner Name *</label>
               <input
-                disabled={!canEdit || loading}
+                disabled={!canEditTenant || loading}
                 type="text"
                 value={tenantForm.ownerName}
                 onChange={(e) => setTenantForm({ ...tenantForm, ownerName: e.target.value })}
@@ -266,7 +288,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">GSTIN</label>
               <input
-                disabled={!canEdit || loading}
+                disabled={!canEditTenant || loading}
                 type="text"
                 value={tenantForm.gstin}
                 onChange={(e) => setTenantForm({ ...tenantForm, gstin: e.target.value.toUpperCase() })}
@@ -277,7 +299,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Home State (for CGST/SGST vs IGST)</label>
               <Select
-                disabled={!canEdit || loading}
+                disabled={!canEditTenant || loading}
                 value={tenantForm.state}
                 onChange={(e) => setTenantForm({ ...tenantForm, state: e.target.value })}
                 className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white"
@@ -298,7 +320,7 @@ export function SettingsPage() {
             <div className="sm:col-span-2">
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Store Address</label>
               <input
-                disabled={!canEdit || loading}
+                disabled={!canEditTenant || loading}
                 type="text"
                 value={tenantForm.address}
                 onChange={(e) => setTenantForm({ ...tenantForm, address: e.target.value })}
@@ -308,7 +330,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Phone (10-digit) *</label>
               <input
-                disabled={!canEdit || loading}
+                disabled={!canEditTenant || loading}
                 type="text"
                 inputMode="numeric"
                 maxLength={10}
@@ -321,7 +343,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Store Email *</label>
               <input
-                disabled={!canEdit || loading}
+                disabled={!canEditTenant || loading}
                 type="email"
                 value={tenantForm.email}
                 onChange={(e) => setTenantForm({ ...tenantForm, email: e.target.value })}
@@ -329,9 +351,23 @@ export function SettingsPage() {
               />
             </div>
           </div>
+          {canEditTenant && !canEditSettings && (
+            <div className="flex justify-end pt-2">
+              <button
+                type="submit"
+                disabled={saving || loading}
+                className="inline-flex items-center justify-center gap-1.5 px-5 min-h-[42px] w-full sm:w-auto text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+              >
+                <Save className="w-4 h-4" />
+                {saving ? 'Saving...' : 'Save Store Profile'}
+              </button>
+            </div>
+          )}
         </section>
+        )}
 
         {/* Regional, Invoice & Tax Configuration */}
+        {canReadSettings && (
         <section className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
             <ReceiptText className="w-4.5 h-4.5 text-[#2563EB]" />
@@ -341,7 +377,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Invoice Prefix *</label>
               <input
-                disabled={!canEdit || loading}
+                disabled={!canEditSettings || loading}
                 type="text"
                 value={settingForm.invoicePrefix}
                 onChange={(e) => setSettingForm({ ...settingForm, invoicePrefix: e.target.value.toUpperCase() })}
@@ -351,7 +387,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Currency</label>
               <Select
-                disabled={!canEdit || loading}
+                disabled={!canEditSettings || loading}
                 value={settingForm.currency}
                 onChange={(e) => setSettingForm({ ...settingForm, currency: e.target.value })}
                 className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white"
@@ -364,7 +400,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Date Format</label>
               <Select
-                disabled={!canEdit || loading}
+                disabled={!canEditSettings || loading}
                 value={settingForm.dateFormat}
                 onChange={(e) => setSettingForm({ ...settingForm, dateFormat: e.target.value })}
                 className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white"
@@ -377,7 +413,7 @@ export function SettingsPage() {
             <div>
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Timezone</label>
               <Select
-                disabled={!canEdit || loading}
+                disabled={!canEditSettings || loading}
                 value={settingForm.timezone}
                 onChange={(e) => setSettingForm({ ...settingForm, timezone: e.target.value })}
                 className="w-full h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white"
@@ -391,7 +427,7 @@ export function SettingsPage() {
               <input
                 id="gstEnabled"
                 type="checkbox"
-                disabled={!canEdit || loading}
+                disabled={!canEditSettings || loading}
                 checked={Boolean(settingForm.gstEnabled)}
                 onChange={(e) => setSettingForm({ ...settingForm, gstEnabled: e.target.checked })}
                 className="w-4 h-4 accent-[#2563EB] rounded border-slate-300 cursor-pointer"
@@ -403,7 +439,7 @@ export function SettingsPage() {
             <div className="sm:col-span-2 lg:col-span-4">
               <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Invoice Terms &amp; Conditions</label>
               <textarea
-                disabled={!canEdit || loading}
+                disabled={!canEditSettings || loading}
                 rows={4}
                 value={settingForm.invoiceTerms}
                 onChange={(e) => setSettingForm({ ...settingForm, invoiceTerms: e.target.value })}
@@ -413,7 +449,7 @@ export function SettingsPage() {
             </div>
           </div>
 
-          {canEdit && (
+          {canEditSettings && (
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
@@ -426,6 +462,7 @@ export function SettingsPage() {
             </div>
           )}
         </section>
+        )}
 
         {/* Database & Export */}
         <section className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-5 sm:p-6 space-y-3">

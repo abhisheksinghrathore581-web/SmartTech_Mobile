@@ -50,7 +50,7 @@ async function fetchAllPages(resourceApi, baseParams = {}) {
 }
 
 export function StaffPage() {
-  const { currentUser, can, requestConfirm, notify } = useERP();
+  const { currentUser, can, hasPermission, requestConfirm, notify } = useERP();
   const [tab, setTab] = useState('directory');
 
   const [staffList, setStaffList] = useState([]);
@@ -523,30 +523,44 @@ export function StaffPage() {
     });
   };
 
-  const canCreateStaff = can('staff', 'create');
-  const canEditStaff = can('staff', 'edit');
-  const canDeleteStaff = can('staff', 'delete');
-  const hasFullRoleFallback =
-    currentUser?.role === 'Owner' ||
-    currentUser?.isPlatformSuperAdmin ||
-    !currentUser?.backendAuthenticated;
-  const canCreateRole =
-    hasFullRoleFallback || Boolean(currentUser?.permissions?.includes('role:create'));
-  const canEditRole =
-    hasFullRoleFallback || Boolean(currentUser?.permissions?.includes('role:update'));
-  const canDeleteRole =
-    hasFullRoleFallback || Boolean(currentUser?.permissions?.includes('role:delete'));
+  const canReadStaff = canReadBackend('staff');
+  const canReadUsers = canReadBackend('user');
+  const canReadRoles = canReadBackend('role');
+  const canReadAuditLogs = canReadBackend('audit_log');
+
+  const canCreateStaff = hasPermission('staff', 'create');
+  const canEditStaff = hasPermission('staff', 'update');
+  const canDeleteStaff = hasPermission('staff', 'delete');
+  const canCreateRole = hasPermission('role', 'create');
+  const canEditRole = hasPermission('role', 'update');
+  const canDeleteRole = hasPermission('role', 'delete');
+
+  const visibleTabs = useMemo(() => {
+    const list = [];
+    if (canReadStaff || canReadUsers) {
+      list.push({ key: 'directory', label: 'Staff Directory', count: directoryRows.length });
+    }
+    if (canReadRoles) {
+      list.push({ key: 'roles', label: 'Role Permissions', count: roles.length });
+    }
+    if (canReadAuditLogs) {
+      list.push({ key: 'logs', label: 'Activity Log', count: auditLogs.length });
+    }
+    return list;
+  }, [canReadStaff, canReadUsers, canReadRoles, canReadAuditLogs, directoryRows.length, roles.length, auditLogs.length]);
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.key === tab)) {
+      setTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, tab]);
 
   return (
     <div>
       <PageHeader
         title="User & Staff Management"
         subtitle="Manage store staff accounts, role-based access control (RBAC), and system activity logs"
-        tabs={[
-          { key: 'directory', label: 'Staff Directory', count: directoryRows.length },
-          { key: 'roles', label: 'Role Permissions', count: roles.length },
-          { key: 'logs', label: 'Activity Log', count: auditLogs.length },
-        ]}
+        tabs={visibleTabs}
         activeTab={tab}
         onTabChange={setTab}
         actions={
@@ -597,7 +611,7 @@ export function StaffPage() {
         </div>
       )}
 
-      {tab === 'directory' && (
+      {tab === 'directory' && (canReadStaff || canReadUsers) && (
         <DataTable
           data={directoryRows}
           loading={loading}
@@ -694,7 +708,7 @@ export function StaffPage() {
         />
       )}
 
-      {tab === 'roles' && (
+      {tab === 'roles' && canReadRoles && (
         <div className="space-y-4">
           {/* Search & Count Toolbar */}
           <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">

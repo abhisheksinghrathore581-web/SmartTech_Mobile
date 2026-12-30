@@ -37,6 +37,55 @@ const FRONTEND_TO_BACKEND_ACTION = {
   export: 'read'
 };
 
+const STRICT_ACTION_PERMISSIONS = {
+  'purchases:view': ['purchase:read', 'purchase_return:read'],
+  'purchases:create': ['purchase:create'],
+  'purchases:edit': ['purchase:update'],
+  'purchases:update': ['purchase:update'],
+  'purchases:delete': ['purchase:delete'],
+  'purchases:confirm': ['purchase:create', 'purchase:update'],
+  'purchases:cancel': ['purchase:update'],
+  'purchases:return': ['purchase_return:create'],
+
+  'inventory:view': ['stock_adjustment:read', 'stock_movement:read', 'imei:read'],
+  'inventory:adjust': ['stock_adjustment:create'],
+
+  'sales:view': ['sales:read', 'sales_return:read'],
+  'sales:create': ['sales:create'],
+  'sales:edit': ['sales:update'],
+  'sales:update': ['sales:update'],
+  'sales:delete': ['sales:delete'],
+  'sales:confirm': ['sales:create', 'sales:update'],
+  'sales:cancel': ['sales:update'],
+  'sales:return': ['sales_return:create'],
+  'sales:discount': ['sales:create', 'sales:update'],
+
+  'warranty:view': ['service_job:read'],
+  'warranty:create': ['service_job:create'],
+  'warranty:edit': ['service_job:update'],
+  'warranty:update': ['service_job:update'],
+  'warranty:delete': ['service_job:delete'],
+
+  'accounts:view': ['payment:read', 'payment_allocation:read', 'expense:read'],
+  'accounts:create': ['payment:create', 'expense:create'],
+  'accounts:edit': ['payment:update', 'expense:update'],
+  'accounts:update': ['payment:update', 'expense:update'],
+  'accounts:delete': ['expense:delete', 'payment_allocation:delete'],
+
+  'reports:view': ['audit_log:read'],
+  'reports:export': ['audit_log:read'],
+
+  'staff:view': ['staff:read', 'user:read', 'role:read', 'permission:read'],
+  'staff:create': ['staff:create'],
+  'staff:edit': ['staff:update'],
+  'staff:update': ['staff:update'],
+  'staff:delete': ['staff:delete'],
+
+  'settings:view': ['tenant:read', 'tenant_setting:read'],
+  'settings:edit': ['tenant:update', 'tenant_setting:update'],
+  'settings:update': ['tenant:update', 'tenant_setting:update'],
+};
+
 function loadStoredBackendUser() {
   try {
     const raw = localStorage.getItem(BACKEND_USER_STORAGE_KEY);
@@ -253,12 +302,30 @@ export function ERPProvider({ children }) {
     setModuleSubIntent(null);
   }, []);
 
-  // RBAC helper
+  // Exact backend resource permission helper (strict RBAC)
+  const hasPermission = useCallback(
+    (resource, action = 'read') => {
+      if (!currentUser) return false;
+      if (currentUser.role === 'Super Admin' || currentUser.isPlatformSuperAdmin) return true;
+      if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
+        return currentUser.permissions.includes(`${resource}:${action}`);
+      }
+      if (currentUser.role === 'Owner') return true;
+      return false;
+    },
+    [currentUser]
+  );
+
+  // Module-level RBAC helper with strict resource:action overrides
   const can = useCallback(
     (moduleKey, action = 'view') => {
       if (!currentUser) return false;
       if (currentUser.role === 'Super Admin' || currentUser.isPlatformSuperAdmin) return true;
       if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
+        const overridePerms = STRICT_ACTION_PERMISSIONS[`${moduleKey}:${action}`];
+        if (overridePerms) {
+          return overridePerms.some((perm) => currentUser.permissions.includes(perm));
+        }
         const mappedModules = FRONTEND_TO_BACKEND_MODULE[moduleKey] || [moduleKey];
         const mappedAction = FRONTEND_TO_BACKEND_ACTION[action] || action;
         return mappedModules.some((m) => currentUser.permissions.includes(`${m}:${mappedAction}`));
@@ -1234,6 +1301,7 @@ export function ERPProvider({ children }) {
       routerNavigate,
       clearIntent,
       can,
+      hasPermission,
       login,
       loginAsUser,
       logout,
@@ -1282,6 +1350,7 @@ export function ERPProvider({ children }) {
       routerNavigate,
       clearIntent,
       can,
+      hasPermission,
       login,
       loginAsUser,
       logout,

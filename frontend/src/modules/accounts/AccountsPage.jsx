@@ -77,8 +77,21 @@ async function fetchAllPages(resourceApi, baseParams = {}) {
 }
 
 export function AccountsPage() {
-  const { can, requestConfirm, notify } = useERP();
+  const { hasPermission, requestConfirm, notify } = useERP();
   const [tab, setTab] = useState('balances');
+
+  const canReadPayments = hasPermission('payment', 'read');
+  const canCreatePayment = hasPermission('payment', 'create');
+  const canUpdatePayment = hasPermission('payment', 'update');
+  const canReadExpenses = hasPermission('expense', 'read');
+  const canCreateExpense = hasPermission('expense', 'create');
+  const canDeleteExpense = hasPermission('expense', 'delete');
+  const canReadCustomers = hasPermission('customer', 'read');
+  const canReadSuppliers = hasPermission('supplier', 'read');
+  const canReadSales = hasPermission('sales', 'read');
+  const canReadSalesReturns = hasPermission('sales_return', 'read');
+  const canReadPurchases = hasPermission('purchase', 'read');
+  const canReadPurchaseReturns = hasPermission('purchase_return', 'read');
 
   const [customers, setCustomers] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -108,25 +121,24 @@ export function AccountsPage() {
     setLoading(true);
     setLoadError('');
     try {
-      const [
-        custRows,
-        supRows,
-        payRows,
-        expRows,
-        saleRows,
-        srRows,
-        poRows,
-        prRows,
-      ] = await Promise.all([
-        fetchAllPages(api.customers).catch(() => []),
-        fetchAllPages(api.suppliers).catch(() => []),
-        fetchAllPages(api.payments),
-        fetchAllPages(api.expenses).catch(() => []),
-        fetchAllPages(api.sales).catch(() => []),
-        fetchAllPages(api.salesReturns).catch(() => []),
-        fetchAllPages(api.purchases).catch(() => []),
-        fetchAllPages(api.purchaseReturns).catch(() => []),
+      const results = await Promise.allSettled([
+        canReadCustomers ? fetchAllPages(api.customers) : Promise.resolve([]),
+        canReadSuppliers ? fetchAllPages(api.suppliers) : Promise.resolve([]),
+        canReadPayments ? fetchAllPages(api.payments) : Promise.resolve([]),
+        canReadExpenses ? fetchAllPages(api.expenses) : Promise.resolve([]),
+        canReadSales ? fetchAllPages(api.sales) : Promise.resolve([]),
+        canReadSalesReturns ? fetchAllPages(api.salesReturns) : Promise.resolve([]),
+        canReadPurchases ? fetchAllPages(api.purchases) : Promise.resolve([]),
+        canReadPurchaseReturns ? fetchAllPages(api.purchaseReturns) : Promise.resolve([]),
       ]);
+      const custRows = results[0].status === 'fulfilled' ? results[0].value : [];
+      const supRows = results[1].status === 'fulfilled' ? results[1].value : [];
+      const payRows = results[2].status === 'fulfilled' ? results[2].value : [];
+      const expRows = results[3].status === 'fulfilled' ? results[3].value : [];
+      const saleRows = results[4].status === 'fulfilled' ? results[4].value : [];
+      const srRows = results[5].status === 'fulfilled' ? results[5].value : [];
+      const poRows = results[6].status === 'fulfilled' ? results[6].value : [];
+      const prRows = results[7].status === 'fulfilled' ? results[7].value : [];
 
       const normCusts = custRows.map((c) => ({
         ...c,
@@ -212,14 +224,27 @@ export function AccountsPage() {
 
       setLedgerPartyId((prev) => {
         if (prev) return prev;
-        return normCusts[0]?.id || '';
+        if (canReadCustomers) return normCusts[0]?.id || '';
+        if (canReadSuppliers) return normSups[0]?.id || '';
+        return '';
       });
-    } catch (err) {
-      setLoadError(extractApiError(err, 'Failed to load accounts & payments from database.'));
+      const nonAuthErr = results.find((r) => r.status === 'rejected' && r.reason?.status !== 403);
+      if (nonAuthErr) {
+        setLoadError(extractApiError(nonAuthErr.reason, 'Failed to load accounts & payments from database.'));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [
+    canReadCustomers,
+    canReadSuppliers,
+    canReadPayments,
+    canReadExpenses,
+    canReadSales,
+    canReadSalesReturns,
+    canReadPurchases,
+    canReadPurchaseReturns,
+  ]);
 
   useEffect(() => {
     loadAccountsData();
@@ -630,21 +655,58 @@ export function AccountsPage() {
     supplierRefunds,
   ]);
 
-  const canCancelPayment = can('accounts', 'edit') || can('accounts', 'delete');
+  const canCancelPayment = canUpdatePayment;
+
+  const visibleTabs = useMemo(() => {
+    const list = [];
+    if (canReadCustomers || canReadSuppliers) {
+      list.push({ key: 'balances', label: 'Outstanding Balances' });
+    }
+    if (canReadPayments) {
+      list.push({ key: 'receipts', label: 'Customer Receipts', count: customerReceipts.length });
+      list.push({ key: 'payouts', label: 'Supplier Payments', count: supplierPayouts.length });
+      list.push({ key: 'refunds', label: 'Supplier Refunds', count: supplierRefunds.length });
+    }
+    if (canReadExpenses) {
+      list.push({ key: 'expenses', label: 'Expenses', count: expenses.length });
+    }
+    if (canReadCustomers || canReadSuppliers) {
+      list.push({ key: 'ledger', label: 'Party Ledger' });
+    }
+    return list;
+  }, [
+    canReadCustomers,
+    canReadSuppliers,
+    canReadPayments,
+    canReadExpenses,
+    customerReceipts.length,
+    supplierPayouts.length,
+    supplierRefunds.length,
+    expenses.length,
+  ]);
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.key === tab)) {
+      setTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, tab]);
+
+  useEffect(() => {
+    if (!canReadCustomers && canReadSuppliers && ledgerType === 'customer') {
+      setLedgerType('supplier');
+      setLedgerPartyId(suppliers[0]?.id || '');
+    } else if (canReadCustomers && !canReadSuppliers && ledgerType === 'supplier') {
+      setLedgerType('customer');
+      setLedgerPartyId(customers[0]?.id || '');
+    }
+  }, [canReadCustomers, canReadSuppliers, ledgerType, customers, suppliers]);
 
   return (
     <div>
       <PageHeader
         title="Accounts & Payments"
         subtitle="Track customer receipts, supplier payouts, outstanding balances, store expenses, and party ledgers"
-        tabs={[
-          { key: 'balances', label: 'Outstanding Balances' },
-          { key: 'receipts', label: 'Customer Receipts', count: customerReceipts.length },
-          { key: 'payouts', label: 'Supplier Payments', count: supplierPayouts.length },
-          { key: 'refunds', label: 'Supplier Refunds', count: supplierRefunds.length },
-          { key: 'expenses', label: 'Expenses', count: expenses.length },
-          { key: 'ledger', label: 'Party Ledger' },
-        ]}
+        tabs={visibleTabs}
         activeTab={tab}
         onTabChange={setTab}
         actions={
@@ -658,43 +720,45 @@ export function AccountsPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
-            {can('accounts', 'create') && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => openPaymentModal('supplier_payment')}
-                  className="px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer transition-colors"
-                >
-                  Pay Supplier
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExpError('');
-                    setExpForm({
-                      date: todayISO(),
-                      category: 'Shop Rent',
-                      description: '',
-                      amount: '',
-                      mode: 'bank_transfer',
-                      paidTo: '',
-                      reference: '',
-                    });
-                    setExpModal(true);
-                  }}
-                  className="px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer transition-colors"
-                >
-                  Log Expense
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openPaymentModal('customer_receipt')}
-                  className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  Receive Payment
-                </button>
-              </>
+            {canCreatePayment && canReadSuppliers && (
+              <button
+                type="button"
+                onClick={() => openPaymentModal('supplier_payment')}
+                className="px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer transition-colors"
+              >
+                Pay Supplier
+              </button>
+            )}
+            {canCreateExpense && (
+              <button
+                type="button"
+                onClick={() => {
+                  setExpError('');
+                  setExpForm({
+                    date: todayISO(),
+                    category: 'Shop Rent',
+                    description: '',
+                    amount: '',
+                    mode: 'bank_transfer',
+                    paidTo: '',
+                    reference: '',
+                  });
+                  setExpModal(true);
+                }}
+                className="px-3.5 min-h-[40px] text-[13px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer transition-colors"
+              >
+                Log Expense
+              </button>
+            )}
+            {canCreatePayment && (canReadCustomers || canReadSuppliers) && (
+              <button
+                type="button"
+                onClick={() => openPaymentModal(canReadCustomers ? 'customer_receipt' : 'supplier_refund')}
+                className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                Receive Payment
+              </button>
             )}
           </div>
         }
@@ -714,42 +778,51 @@ export function AccountsPage() {
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-5">
-        <StatCard
-          label="Total Receivables"
-          value={formatINR(totalReceivable)}
-          subtext="Pending from customers"
-          icon={ArrowDownLeft}
-          tone="danger"
-          loading={loading && payments.length === 0 && customers.length === 0}
-        />
-        <StatCard
-          label="Total Payables"
-          value={formatINR(totalPayable)}
-          subtext="Owed to suppliers"
-          icon={ArrowUpRight}
-          tone="warning"
-          loading={loading && payments.length === 0 && suppliers.length === 0}
-        />
-        <StatCard
-          label="Collections Recorded"
-          value={formatINR(totalReceived)}
-          subtext="Customer receipts"
-          icon={Wallet}
-          tone="success"
-          loading={loading && payments.length === 0}
-        />
-        <StatCard
-          label="Operating Expenses"
-          value={formatINR(totalExpenses)}
-          subtext={`${expenses.length} entries`}
-          icon={Receipt}
-          tone="neutral"
-          loading={loading && expenses.length === 0}
-        />
+        {canReadCustomers && (
+          <StatCard
+            label="Total Receivables"
+            value={formatINR(totalReceivable)}
+            subtext="Pending from customers"
+            icon={ArrowDownLeft}
+            tone="danger"
+            loading={loading && payments.length === 0 && customers.length === 0}
+          />
+        )}
+        {canReadSuppliers && (
+          <StatCard
+            label="Total Payables"
+            value={formatINR(totalPayable)}
+            subtext="Owed to suppliers"
+            icon={ArrowUpRight}
+            tone="warning"
+            loading={loading && payments.length === 0 && suppliers.length === 0}
+          />
+        )}
+        {canReadPayments && (
+          <StatCard
+            label="Collections Recorded"
+            value={formatINR(totalReceived)}
+            subtext="Customer receipts"
+            icon={Wallet}
+            tone="success"
+            loading={loading && payments.length === 0}
+          />
+        )}
+        {canReadExpenses && (
+          <StatCard
+            label="Operating Expenses"
+            value={formatINR(totalExpenses)}
+            subtext={`${expenses.length} entries`}
+            icon={Receipt}
+            tone="neutral"
+            loading={loading && expenses.length === 0}
+          />
+        )}
       </div>
 
-      {tab === 'balances' && (
+      {tab === 'balances' && (canReadCustomers || canReadSuppliers) && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {canReadCustomers && (
           <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
               <h2 className="text-[15px] font-semibold text-slate-900">Customer Receivables</h2>
@@ -774,7 +847,7 @@ export function AccountsPage() {
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
                         <span className="text-[14px] font-semibold text-red-700 tabular-nums">{formatINR(c.balance)}</span>
-                        {can('accounts', 'create') && (
+                        {canCreatePayment && (
                           <button
                             type="button"
                             onClick={() => openPaymentModal('customer_receipt', c.id)}
@@ -789,7 +862,9 @@ export function AccountsPage() {
               )}
             </div>
           </div>
+          )}
 
+          {canReadSuppliers && (
           <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/50">
               <h2 className="text-[15px] font-semibold text-slate-900">Supplier Payables &amp; Refunds</h2>
@@ -830,7 +905,7 @@ export function AccountsPage() {
                           >
                             {isRefundDue ? `${formatINR(Math.abs(s.balance))} CR` : formatINR(s.balance)}
                           </span>
-                          {can('accounts', 'create') && (
+                          {canCreatePayment && (
                             <button
                               type="button"
                               onClick={() => openPaymentModal(isRefundDue ? 'supplier_refund' : 'supplier_payment', s.id)}
@@ -850,10 +925,11 @@ export function AccountsPage() {
               )}
             </div>
           </div>
+          )}
         </div>
       )}
 
-      {(tab === 'receipts' || tab === 'payouts' || tab === 'refunds') && (
+      {(tab === 'receipts' || tab === 'payouts' || tab === 'refunds') && canReadPayments && (
         <DataTable
           data={tab === 'receipts' ? customerReceipts : tab === 'refunds' ? supplierRefunds : supplierPayouts}
           loading={loading}
@@ -923,7 +999,7 @@ export function AccountsPage() {
         />
       )}
 
-      {tab === 'expenses' && (
+      {tab === 'expenses' && canReadExpenses && (
         <DataTable
           data={expenses}
           loading={loading}
@@ -955,7 +1031,7 @@ export function AccountsPage() {
               sortable: false,
               align: 'right',
               render: (r) =>
-                can('accounts', 'delete') && (
+                canDeleteExpense && (
                   <button
                     type="button"
                     onClick={() => handleDeleteExpense(r)}
@@ -970,7 +1046,7 @@ export function AccountsPage() {
         />
       )}
 
-      {tab === 'ledger' && (
+      {tab === 'ledger' && (canReadCustomers || canReadSuppliers) && (
         <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
           <div className="p-4 border-b border-slate-200 flex flex-wrap items-center gap-3 bg-slate-50/40">
             <Select
@@ -982,8 +1058,8 @@ export function AccountsPage() {
               }}
               className="h-10 px-3 text-[13.5px] border border-slate-300 rounded-lg bg-white w-full sm:w-auto"
             >
-              <option value="customer">Customer Ledger</option>
-              <option value="supplier">Supplier Ledger</option>
+              {canReadCustomers && <option value="customer">Customer Ledger</option>}
+              {canReadSuppliers && <option value="supplier">Supplier Ledger</option>}
             </Select>
             <Select
               value={ledgerPartyId}
@@ -1101,7 +1177,7 @@ export function AccountsPage() {
               {payError}
             </div>
           )}
-          {payForm.type !== 'supplier_payment' && (
+          {payForm.type !== 'supplier_payment' && canReadCustomers && canReadSuppliers && (
             <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg border border-slate-200">
               <button
                 type="button"

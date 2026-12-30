@@ -168,7 +168,21 @@ function mapSaleDetailToPreview(sale, shopSettings) {
 }
 
 export function SalesPage() {
-  const { state: erpState, moduleSubIntent, clearIntent, can, requestConfirm, notify } = useERP();
+  const { state: erpState, moduleSubIntent, clearIntent, can, hasPermission, requestConfirm, notify } = useERP();
+
+  const canReadSales = hasPermission('sales', 'read');
+  const canCreateSales = hasPermission('sales', 'create');
+  const canEditSales = hasPermission('sales', 'update');
+  const canReadReturns = hasPermission('sales_return', 'read');
+  const canCreateReturn = hasPermission('sales_return', 'create');
+  const canReadProducts = hasPermission('product', 'read');
+  const canReadCategories = hasPermission('category', 'read');
+  const canReadCustomers = hasPermission('customer', 'read');
+  const canCreateCustomer = hasPermission('customer', 'create');
+  const canReadImeis = hasPermission('imei', 'read');
+  const canReadTenant = hasPermission('tenant', 'read');
+  const canReadTenantSetting = hasPermission('tenant_setting', 'read');
+  const canCreatePayment = hasPermission('payment', 'create');
 
   const [tab, setTab] = useState('invoices');
   const [sales, setSales] = useState([]);
@@ -236,24 +250,44 @@ export function SalesPage() {
     setLoadError('');
     try {
       const [
-        saleRows,
-        returnRows,
-        prodRows,
-        catRows,
-        custRows,
-        imeiRows,
-        tenantRes,
-        settingRes,
-      ] = await Promise.all([
-        fetchAllPages(api.sales),
-        fetchAllPages(api.salesReturns).catch(() => []),
-        fetchAllPages(api.products).catch(() => []),
-        fetchAllPages(api.categories).catch(() => []),
-        fetchAllPages(api.customers).catch(() => []),
-        fetchAllPages(api.imeis, { status: 'in_stock' }).catch(() => []),
-        api.tenant.get().catch(() => null),
-        api.tenantSettings.get().catch(() => null),
+        salesRes,
+        returnsRes,
+        prodsRes,
+        catsRes,
+        custsRes,
+        imeisRes,
+        tenantSettled,
+        settingSettled,
+      ] = await Promise.allSettled([
+        canReadSales ? fetchAllPages(api.sales) : Promise.resolve([]),
+        canReadReturns ? fetchAllPages(api.salesReturns) : Promise.resolve([]),
+        canReadProducts ? fetchAllPages(api.products) : Promise.resolve([]),
+        canReadCategories ? fetchAllPages(api.categories) : Promise.resolve([]),
+        canReadCustomers ? fetchAllPages(api.customers) : Promise.resolve([]),
+        canReadImeis ? fetchAllPages(api.imeis, { status: 'in_stock' }) : Promise.resolve([]),
+        canReadTenant ? api.tenant.get() : Promise.resolve(null),
+        canReadTenantSetting ? api.tenantSettings.get() : Promise.resolve(null),
       ]);
+
+      const primaryErrors = [];
+      if (canReadSales && salesRes.status === 'rejected' && salesRes.reason?.status !== 403) {
+        primaryErrors.push(extractApiError(salesRes.reason, 'Failed to load sales invoices.'));
+      }
+      if (canReadReturns && returnsRes.status === 'rejected' && returnsRes.reason?.status !== 403) {
+        primaryErrors.push(extractApiError(returnsRes.reason, 'Failed to load sales returns.'));
+      }
+      if (primaryErrors.length > 0) {
+        setLoadError(primaryErrors[0]);
+      }
+
+      const saleRows = salesRes.status === 'fulfilled' ? salesRes.value || [] : [];
+      const returnRows = returnsRes.status === 'fulfilled' ? returnsRes.value || [] : [];
+      const prodRows = prodsRes.status === 'fulfilled' ? prodsRes.value || [] : [];
+      const catRows = catsRes.status === 'fulfilled' ? catsRes.value || [] : [];
+      const custRows = custsRes.status === 'fulfilled' ? custsRes.value || [] : [];
+      const imeiRows = imeisRes.status === 'fulfilled' ? imeisRes.value || [] : [];
+      const tenantRes = tenantSettled.status === 'fulfilled' ? tenantSettled.value : null;
+      const settingRes = settingSettled.status === 'fulfilled' ? settingSettled.value : null;
 
       const normCusts = custRows.map((c) => ({
         ...c,
@@ -321,11 +355,22 @@ export function SalesPage() {
       if (tenantRes?.data) setTenantProfile(tenantRes.data);
       if (settingRes?.data) setTenantSetting(settingRes.data);
     } catch (err) {
-      setLoadError(extractApiError(err, 'Failed to load sales & billing data from database.'));
+      if (err?.status !== 403) {
+        setLoadError(extractApiError(err, 'Failed to load sales & billing data from database.'));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [
+    canReadSales,
+    canReadReturns,
+    canReadProducts,
+    canReadCategories,
+    canReadCustomers,
+    canReadImeis,
+    canReadTenant,
+    canReadTenantSetting,
+  ]);
 
   useEffect(() => {
     loadSalesData();
@@ -363,13 +408,17 @@ export function SalesPage() {
   useEffect(() => {
     if (!moduleSubIntent || loading) return;
     if (moduleSubIntent === 'new_pos') {
-      startNewPOS(customers, sales);
+      if (canCreateSales) {
+        startNewPOS(customers, sales);
+      }
       clearIntent();
     } else if (moduleSubIntent.viewInvoiceId) {
-      openInvoicePreviewById(moduleSubIntent.viewInvoiceId);
+      if (canReadSales) {
+        openInvoicePreviewById(moduleSubIntent.viewInvoiceId);
+      }
       clearIntent();
     }
-  }, [moduleSubIntent, loading, customers, sales, startNewPOS, openInvoicePreviewById, clearIntent]);
+  }, [moduleSubIntent, loading, customers, sales, canCreateSales, canReadSales, startNewPOS, openInvoicePreviewById, clearIntent]);
 
   useEffect(() => {
     if (loading || tab !== 'pos' || cart.id || cart.items.length > 0 || cart.invoiceNumber) {
@@ -699,7 +748,7 @@ export function SalesPage() {
     };
 
     const collectedVal =
-      targetStatus === 'completed'
+      canCreatePayment && targetStatus === 'completed'
         ? cart.initialPaid === ''
           ? cartTotals.grandTotal
           : Math.max(0, Number(cart.initialPaid) || 0)
@@ -1017,16 +1066,35 @@ export function SalesPage() {
     }
   };
 
+  const visibleTabs = useMemo(() => {
+    const list = [];
+    if (canReadSales) {
+      list.push({ key: 'invoices', label: 'GST Invoices', count: sales.length });
+    }
+    if (canCreateSales || (cart.id && canEditSales)) {
+      list.push({
+        key: 'pos',
+        label: cart.id ? `Edit Draft (${cart.invoiceNumber})` : 'POS Billing / New Invoice',
+      });
+    }
+    if (canReadReturns) {
+      list.push({ key: 'returns', label: 'Sales Returns (Credit Notes)', count: salesReturns.length });
+    }
+    return list;
+  }, [canReadSales, canCreateSales, canEditSales, canReadReturns, sales.length, salesReturns.length, cart.id, cart.invoiceNumber]);
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.key === tab)) {
+      setTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, tab]);
+
   return (
     <div>
       <PageHeader
         title="Sales & Billing"
         subtitle="POS counter billing, GST tax invoicing (CGST/SGST/IGST), A4 print/PDF, and credit notes"
-        tabs={[
-          { key: 'invoices', label: 'GST Invoices', count: sales.length },
-          { key: 'pos', label: cart.id ? `Edit Draft (${cart.invoiceNumber})` : 'POS Billing / New Invoice' },
-          { key: 'returns', label: 'Sales Returns (Credit Notes)', count: salesReturns.length },
-        ]}
+        tabs={visibleTabs}
         activeTab={tab}
         onTabChange={(nextTab) => {
           if (nextTab === 'pos' && !cart.id && !cart.invoiceNumber && cart.items.length === 0) {
@@ -1046,7 +1114,7 @@ export function SalesPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
-            {tab !== 'pos' && can('sales', 'create') && (
+            {tab !== 'pos' && canCreateSales && (
               <button
                 type="button"
                 onClick={() => startNewPOS()}
@@ -1074,7 +1142,7 @@ export function SalesPage() {
       )}
 
       {/* INVOICES LIST */}
-      {tab === 'invoices' && (
+      {canReadSales && tab === 'invoices' && (
         <DataTable
           data={sales}
           loading={loading}
@@ -1189,7 +1257,7 @@ export function SalesPage() {
                   >
                     <Download className="w-4 h-4" />
                   </button>
-                  {r.status === 'draft' && can('sales', 'edit') && (
+                  {r.status === 'draft' && canEditSales && (
                     <button
                       type="button"
                       onClick={() => loadDraftIntoPOS(r)}
@@ -1199,7 +1267,7 @@ export function SalesPage() {
                       <Pencil className="w-4 h-4" />
                     </button>
                   )}
-                  {['completed', 'partially_returned'].includes(r.status) && can('sales', 'return') && (
+                  {['completed', 'partially_returned'].includes(r.status) && canCreateReturn && (
                     <button
                       type="button"
                       onClick={() => openReturnModal(r)}
@@ -1209,7 +1277,7 @@ export function SalesPage() {
                       <RotateCcw className="w-4 h-4" />
                     </button>
                   )}
-                  {['draft', 'completed'].includes(r.status) && can('sales', 'cancel') && (
+                  {['draft', 'completed'].includes(r.status) && canEditSales && (
                     <button
                       type="button"
                       onClick={() => handleCancelSale(r)}
@@ -1227,7 +1295,7 @@ export function SalesPage() {
       )}
 
       {/* POS BILLING WORKSPACE */}
-      {tab === 'pos' && (
+      {(canCreateSales || (cart.id && canEditSales)) && tab === 'pos' && (
         <div className="space-y-4">
           {cart.items.length > 0 && (
             <div className="xl:hidden sticky top-2 z-20 flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/95 backdrop-blur px-3.5 py-2.5 shadow-sm">
@@ -1347,23 +1415,25 @@ export function SalesPage() {
                       </option>
                     ))}
                   </Select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuickCust({
-                        name: '',
-                        phone: '',
-                        gstin: '',
-                        city: '',
-                        stateCode: shopSettings.stateCode || '24',
-                      });
-                      setQuickCustOpen(true);
-                    }}
-                    className="inline-flex items-center justify-center w-10 h-10 shrink-0 border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors"
-                    title="Quick add customer"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                  </button>
+                  {canCreateCustomer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickCust({
+                          name: '',
+                          phone: '',
+                          gstin: '',
+                          city: '',
+                          stateCode: shopSettings.stateCode || '24',
+                        });
+                        setQuickCustOpen(true);
+                      }}
+                      className="inline-flex items-center justify-center w-10 h-10 shrink-0 border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors"
+                      title="Quick add customer"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="sm:col-span-5">
@@ -1501,7 +1571,7 @@ export function SalesPage() {
                             min="0"
                             step="0.01"
                             value={item.discount}
-                            disabled={!can('sales', 'discount')}
+                            disabled={!(cart.id ? canEditSales : canCreateSales)}
                             onChange={(e) => updateCartLine(idx, { discount: Math.max(0, Number(e.target.value) || 0) })}
                             className="w-full h-9.5 px-2.5 text-[13px] bg-white border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
                           />
@@ -1569,27 +1639,29 @@ export function SalesPage() {
                       min="0"
                       step="0.01"
                       value={cart.extraDiscount}
-                      disabled={!can('sales', 'discount')}
+                      disabled={!(cart.id ? canEditSales : canCreateSales)}
                       onChange={(e) => setCart({ ...cart, extraDiscount: Math.max(0, Number(e.target.value) || 0) })}
                       className="w-full h-9.5 px-2.5 text-[13px] border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-50"
                     />
                   </div>
                 </div>
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <label className="block text-[11.5px] font-medium text-slate-700">Amount Collected (₹)</label>
-                    <span className="text-[11px] text-slate-400">Blank = full payment</span>
+                {canCreatePayment && (
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-[11.5px] font-medium text-slate-700">Amount Collected (₹)</label>
+                      <span className="text-[11px] text-slate-400">Blank = full payment</span>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={cart.initialPaid}
+                      onChange={(e) => setCart({ ...cart, initialPaid: e.target.value })}
+                      placeholder={`Full: ${formatINR(cartTotals.grandTotal)}`}
+                      className="w-full h-9.5 px-2.5 text-[13px] border border-slate-300 rounded-lg tabular-nums"
+                    />
                   </div>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={cart.initialPaid}
-                    onChange={(e) => setCart({ ...cart, initialPaid: e.target.value })}
-                    placeholder={`Full: ${formatINR(cartTotals.grandTotal)}`}
-                    className="w-full h-9.5 px-2.5 text-[13px] border border-slate-300 rounded-lg tabular-nums"
-                  />
-                </div>
+                )}
                 <div>
                   <label className="block text-[11.5px] font-medium text-slate-700 mb-1">Notes</label>
                   <input
@@ -1650,15 +1722,17 @@ export function SalesPage() {
                 <Eye className="w-4 h-4" />
                 Preview Invoice
               </button>
-              <button
-                type="button"
-                onClick={() => submitCart('draft')}
-                disabled={!cart.items.length || savingCart}
-                className="inline-flex items-center justify-center px-4 min-h-[42px] text-[13.5px] font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50 cursor-pointer transition-colors"
-              >
-                Save as Draft
-              </button>
-              {can('sales', 'confirm') && (
+              {(cart.id ? canEditSales : canCreateSales) && (
+                <button
+                  type="button"
+                  onClick={() => submitCart('draft')}
+                  disabled={!cart.items.length || savingCart}
+                  className="inline-flex items-center justify-center px-4 min-h-[42px] text-[13.5px] font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50 cursor-pointer transition-colors"
+                >
+                  Save as Draft
+                </button>
+              )}
+              {(cart.id ? canEditSales : canCreateSales) && (
                 <button
                   type="button"
                   onClick={() => submitCart('completed')}
@@ -1676,7 +1750,7 @@ export function SalesPage() {
       )}
 
       {/* SALES RETURNS / CREDIT NOTES */}
-      {tab === 'returns' && (
+      {canReadReturns && tab === 'returns' && (
         <DataTable
           data={salesReturns}
           loading={loading}
@@ -1948,7 +2022,8 @@ export function SalesPage() {
         paidAmount={previewData?.paidAmount || 0}
         balanceAmount={previewData?.balanceAmount || 0}
         onEditDraft={
-          previewData?.invoice?.status === 'draft'
+          previewData?.invoice?.status === 'draft' &&
+          (previewData.isUnsaved ? canCreateSales || canEditSales : canEditSales)
             ? () => {
                 if (previewData.isUnsaved) {
                   setPreviewData(null);
@@ -1960,7 +2035,8 @@ export function SalesPage() {
             : null
         }
         onConfirmDraft={
-          previewData?.invoice?.status === 'draft' && can('sales', 'confirm')
+          previewData?.invoice?.status === 'draft' &&
+          (previewData.isUnsaved ? canCreateSales : canEditSales)
             ? () => {
                 if (previewData.isUnsaved) {
                   submitCart('completed');

@@ -127,8 +127,16 @@ function normalizeSupplier(s) {
   };
 }
 
+const TAB_RESOURCE = {
+  products: 'product',
+  brands: 'brand',
+  categories: 'category',
+  customers: 'customer',
+  suppliers: 'supplier',
+};
+
 export function MasterDataPage() {
-  const { state: erpState, can, requestConfirm, notify } = useERP();
+  const { state: erpState, currentUser, can, requestConfirm, notify } = useERP();
   const [tab, setTab] = useState('products');
   const [products, setProducts] = useState([]);
   const [brands, setBrands] = useState([]);
@@ -165,28 +173,51 @@ export function MasterDataPage() {
     return INDIAN_STATES.find((s) => s.name === storeStateName) || { code: '24', name: 'Gujarat' };
   }, [erpState?.tenant?.state]);
 
+  const hasResourcePerm = useCallback(
+    (resource, action) => {
+      if (!currentUser) return false;
+      if (currentUser.role === 'Super Admin' || currentUser.isPlatformSuperAdmin) return true;
+      if (currentUser.backendAuthenticated && Array.isArray(currentUser.permissions)) {
+        return currentUser.permissions.includes(`${resource}:${action}`);
+      }
+      const mappedAction = action === 'update' ? 'edit' : action === 'read' ? 'view' : action;
+      return can('master_data', mappedAction);
+    },
+    [currentUser, can]
+  );
+
   const loadMasterData = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [prodRows, brandRows, catRows, custRows, supRows] = await Promise.all([
-        fetchAllPages(api.products),
-        fetchAllPages(api.brands),
-        fetchAllPages(api.categories),
-        fetchAllPages(api.customers),
-        fetchAllPages(api.suppliers),
+      const fetchIfAllowed = (resource, fetcher) =>
+        hasResourcePerm(resource, 'read') ? fetcher() : Promise.resolve([]);
+
+      const results = await Promise.allSettled([
+        fetchIfAllowed('product', () => fetchAllPages(api.products)),
+        fetchIfAllowed('brand', () => fetchAllPages(api.brands)),
+        fetchIfAllowed('category', () => fetchAllPages(api.categories)),
+        fetchIfAllowed('customer', () => fetchAllPages(api.customers)),
+        fetchIfAllowed('supplier', () => fetchAllPages(api.suppliers)),
       ]);
-      setProducts(prodRows.map(normalizeProduct));
-      setBrands(brandRows.map(normalizeBrand));
-      setCategories(catRows.map(normalizeCategory));
-      setCustomers(custRows.map(normalizeCustomer));
-      setSuppliers(supRows.map(normalizeSupplier));
-    } catch (err) {
-      setLoadError(extractApiError(err, 'Failed to load master data from database.'));
+
+      const [prodRes, brandRes, catRes, custRes, supRes] = results;
+      if (prodRes.status === 'fulfilled') setProducts(prodRes.value.map(normalizeProduct));
+      if (brandRes.status === 'fulfilled') setBrands(brandRes.value.map(normalizeBrand));
+      if (catRes.status === 'fulfilled') setCategories(catRes.value.map(normalizeCategory));
+      if (custRes.status === 'fulfilled') setCustomers(custRes.value.map(normalizeCustomer));
+      if (supRes.status === 'fulfilled') setSuppliers(supRes.value.map(normalizeSupplier));
+
+      const nonAuthFailure = results.find(
+        (r) => r.status === 'rejected' && r.reason?.status !== 403
+      );
+      if (nonAuthFailure) {
+        setLoadError(extractApiError(nonAuthFailure.reason, 'Failed to load master data from database.'));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [hasResourcePerm]);
 
   useEffect(() => {
     loadMasterData();
@@ -525,48 +556,70 @@ export function MasterDataPage() {
     }
   };
 
-  const canCreate = can('master_data', 'create');
-  const canEdit = can('master_data', 'edit');
-  const canDelete = can('master_data', 'delete');
+  const allTabs = useMemo(
+    () => [
+      { key: 'products', label: 'Products & Variants', count: products.length },
+      { key: 'brands', label: 'Brands', count: brands.length },
+      { key: 'categories', label: 'Categories', count: categories.length },
+      { key: 'customers', label: 'Customers', count: customers.length },
+      { key: 'suppliers', label: 'Suppliers', count: suppliers.length },
+    ],
+    [products.length, brands.length, categories.length, customers.length, suppliers.length]
+  );
 
-  const actionCol = (collection, label) => ({
-    key: 'actions',
-    label: 'Actions',
-    sortable: false,
-    align: 'right',
-    render: (row) => (
-      <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-        {canEdit && (
-          <button
-            type="button"
-            onClick={() => openEdit(row)}
-            className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 transition-colors cursor-pointer"
-            title="Edit"
-          >
-            <Pencil className="w-4 h-4" />
-          </button>
-        )}
-        {canDelete && (
-          <button
-            type="button"
-            onClick={() => handleDelete(collection, row, label)}
-            className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-            title="Delete"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-    ),
-  });
+  const tabs = useMemo(
+    () => allTabs.filter((t) => hasResourcePerm(TAB_RESOURCE[t.key], 'read')),
+    [allTabs, hasResourcePerm]
+  );
 
-  const tabs = [
-    { key: 'products', label: 'Products & Variants', count: products.length },
-    { key: 'brands', label: 'Brands', count: brands.length },
-    { key: 'categories', label: 'Categories', count: categories.length },
-    { key: 'customers', label: 'Customers', count: customers.length },
-    { key: 'suppliers', label: 'Suppliers', count: suppliers.length },
-  ];
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some((t) => t.key === tab)) {
+      setTab(tabs[0].key);
+    }
+  }, [tabs, tab]);
+
+  const activeResource = TAB_RESOURCE[tab] || 'product';
+  const canCreate = hasResourcePerm(activeResource, 'create');
+  const canCreateBrand = hasResourcePerm('brand', 'create');
+  const canCreateCategory = hasResourcePerm('category', 'create');
+
+  const actionCol = (collection, label) => {
+    const resKey = TAB_RESOURCE[collection] || activeResource;
+    const rowCanEdit = hasResourcePerm(resKey, 'update');
+    const rowCanDelete = hasResourcePerm(resKey, 'delete');
+    if (!rowCanEdit && !rowCanDelete) return null;
+
+    return {
+      key: 'actions',
+      label: 'Actions',
+      sortable: false,
+      align: 'right',
+      render: (row) => (
+        <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {rowCanEdit && (
+            <button
+              type="button"
+              onClick={() => openEdit(row)}
+              className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 transition-colors cursor-pointer"
+              title="Edit"
+            >
+              <Pencil className="w-4 h-4" />
+            </button>
+          )}
+          {rowCanDelete && (
+            <button
+              type="button"
+              onClick={() => handleDelete(collection, row, label)}
+              className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+              title="Delete"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      ),
+    };
+  };
 
   const addLabels = {
     products: 'Add Product',
@@ -708,7 +761,7 @@ export function MasterDataPage() {
               ),
             },
             actionCol('products', 'Product'),
-          ]}
+          ].filter(Boolean)}
         />
       )}
 
@@ -742,7 +795,7 @@ export function MasterDataPage() {
               render: (r) => <StatusText status={r.isActive ? 'active' : 'inactive'} />,
             },
             actionCol('brands', 'Brand'),
-          ]}
+          ].filter(Boolean)}
         />
       )}
 
@@ -770,7 +823,7 @@ export function MasterDataPage() {
             { key: 'defaultGst', label: 'Default GST', align: 'right', render: (r) => `${r.defaultGst}%` },
             { key: 'trackImei', label: 'Inventory Mode', render: (r) => (r.trackImei ? 'IMEI / Serial' : 'Quantity') },
             actionCol('categories', 'Category'),
-          ]}
+          ].filter(Boolean)}
         />
       )}
 
@@ -821,7 +874,7 @@ export function MasterDataPage() {
               ),
             },
             actionCol('customers', 'Customer'),
-          ]}
+          ].filter(Boolean)}
         />
       )}
 
@@ -865,7 +918,7 @@ export function MasterDataPage() {
               ),
             },
             actionCol('suppliers', 'Supplier'),
-          ]}
+          ].filter(Boolean)}
         />
       )}
 
@@ -940,7 +993,7 @@ export function MasterDataPage() {
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-[12px] font-medium text-slate-700">Brand *</label>
-                  {canCreate && (
+                  {canCreateBrand && (
                     <button
                       type="button"
                       onClick={openQuickBrand}
@@ -960,14 +1013,14 @@ export function MasterDataPage() {
                     <option key={b.id} value={b.id}>{b.name}</option>
                   ))}
                 </Select>
-                {brands.length === 0 && !canCreate && (
+                {brands.length === 0 && !canCreateBrand && (
                   <p className="mt-1 text-[11px] text-amber-700">Create a brand first in the Brands tab.</p>
                 )}
               </div>
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-[12px] font-medium text-slate-700">Category *</label>
-                  {canCreate && (
+                  {canCreateCategory && (
                     <button
                       type="button"
                       onClick={openQuickCategory}
@@ -996,7 +1049,7 @@ export function MasterDataPage() {
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </Select>
-                {categories.length === 0 && !canCreate && (
+                {categories.length === 0 && !canCreateCategory && (
                   <p className="mt-1 text-[11px] text-amber-700">Create a category first in the Categories tab.</p>
                 )}
               </div>
