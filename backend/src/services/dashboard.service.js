@@ -159,6 +159,10 @@ async function getDashboardSummary(tenantId) {
   for (const ret of salesReturns) {
     salesReturnTotal = round2(salesReturnTotal + ret.grandTotal);
     outputGst = round2(outputGst - ret.taxAmount);
+    const retDateStr = ret.returnDate ? new Date(ret.returnDate).toISOString().slice(0, 10) : '';
+    if (retDateStr === todayStr) {
+      todaySales = round2(todaySales - ret.grandTotal);
+    }
   }
 
   for (const sri of salesReturnItems) {
@@ -185,6 +189,7 @@ async function getDashboardSummary(tenantId) {
     }
   }
   const serviceProfit = round2(serviceRevenue - serviceCost);
+  todaySales = Math.max(0, todaySales);
 
   const productNetSales = round2(totalRevenue - salesReturnTotal);
   const netSales = round2(productNetSales + serviceRevenue);
@@ -371,28 +376,44 @@ async function getDashboardSummary(tenantId) {
   };
 
   activeSales.forEach((s) => addMonth(s.invoiceDate, 'sales', s.grandTotal));
+  salesReturns.forEach((r) => addMonth(r.returnDate, 'sales', -r.grandTotal));
   deliveredServiceJobs.forEach((j) => {
     if (Number(j.finalCost) > 0) {
       addMonth(j.completedAt || j.updatedAt || j.createdAt, 'sales', Number(j.finalCost));
     }
   });
   activePurchases.forEach((p) => addMonth(p.purchaseDate, 'purchases', p.grandTotal));
+  purchaseReturns.forEach((pr) => addMonth(pr.returnDate, 'purchases', -pr.grandTotal));
   expenses.forEach((e) => addMonth(e.expenseDate, 'expenses', e.amount));
 
-  const monthlyTrend = Array.from(monthBuckets.values()).sort((a, b) => a.key.localeCompare(b.key));
+  const monthlyTrend = Array.from(monthBuckets.values())
+    .map((b) => ({
+      ...b,
+      sales: Math.max(0, b.sales),
+      purchases: Math.max(0, b.purchases),
+      expenses: Math.max(0, b.expenses)
+    }))
+    .sort((a, b) => a.key.localeCompare(b.key));
 
-  // Category revenue split
+  // Net category revenue split (SalesItems minus SalesReturnItems, plus Repair & Service revenue)
   const catRev = new Map();
   for (const si of salesItems) {
     const prod = productMap.get(String(si.productId));
     const categoryName = (prod && categoryMap.get(String(prod.categoryId))) || 'Other';
     catRev.set(categoryName, round2((catRev.get(categoryName) || 0) + si.totalAmount));
   }
+  for (const sri of salesReturnItems) {
+    const origItem = salesItemMap.get(String(sri.salesItemId));
+    const prod = origItem ? productMap.get(String(origItem.productId)) : null;
+    const categoryName = (prod && categoryMap.get(String(prod.categoryId))) || 'Other';
+    catRev.set(categoryName, round2((catRev.get(categoryName) || 0) - (Number(sri.totalAmount) || 0)));
+  }
   if (serviceRevenue > 0) {
     catRev.set('Mobile Repairs & Service', round2((catRev.get('Mobile Repairs & Service') || 0) + serviceRevenue));
   }
   const categorySplit = Array.from(catRev.entries())
-    .map(([name, value]) => ({ name, value }))
+    .map(([name, value]) => ({ name, value: Math.max(0, round2(value)) }))
+    .filter((entry) => entry.value > 0)
     .sort((a, b) => b.value - a.value);
 
   // Payment mode split for net customer collections (receipts minus customer refunds)

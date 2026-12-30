@@ -285,7 +285,7 @@ export function DashboardPage() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div>
               <h2 className="text-[16px] font-semibold text-slate-900">Sales vs Purchases Trend</h2>
-              <p className="text-[12.5px] text-slate-500 mt-0.5">Confirmed GST transactions grouped by month (INR)</p>
+              <p className="text-[12.5px] text-slate-500 mt-0.5">Net sales &amp; purchases after returns (INR)</p>
             </div>
             <div className="flex items-center gap-4 text-[12.5px] text-slate-600 shrink-0">
               <span className="flex items-center gap-1.5 font-medium">
@@ -343,7 +343,7 @@ export function DashboardPage() {
         <div className="lg:col-span-4 bg-white border border-slate-200/90 rounded-xl shadow-2xs p-4 sm:p-5 flex flex-col">
           <div className="mb-4">
             <h2 className="text-[16px] font-semibold text-slate-900">Revenue by Category</h2>
-            <p className="text-[12.5px] text-slate-500 mt-0.5">Share of confirmed invoice revenue</p>
+            <p className="text-[12.5px] text-slate-500 mt-0.5">Share of net sales &amp; service revenue</p>
           </div>
           <div className="space-y-3.5 flex-1">
             {isInitialLoading ? (
@@ -358,7 +358,7 @@ export function DashboardPage() {
               </div>
             ) : (
               metrics.categorySplit.map((cat) => {
-                const catBase = (metrics.totalRevenue || 0) + (metrics.serviceRevenue || 0);
+                const catBase = metrics.categorySplit.reduce((sum, item) => sum + Math.max(0, Number(item.value) || 0), 0);
                 const pct = catBase > 0 ? Math.round((cat.value / catBase) * 100) : 0;
                 return (
                   <div key={cat.name}>

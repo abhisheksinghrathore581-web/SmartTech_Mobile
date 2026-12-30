@@ -1698,6 +1698,11 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(saleAfterPay.body.data.refundableAmount).toBe(0);
     expect(custAfterPay.body.data[0].refundableBalance).toBe(0);
     expect(dashAfterPay.body.data.metrics.netSales).toBe(0);
+    expect(dashAfterPay.body.data.metrics.todaySales).toBe(0);
+    expect(dashAfterPay.body.data.metrics.categorySplit).toEqual([]);
+    expect(dashAfterPay.body.data.metrics.monthlyTrend).toHaveLength(1);
+    expect(dashAfterPay.body.data.metrics.monthlyTrend[0].sales).toBe(0);
+    expect(dashAfterPay.body.data.metrics.monthlyTrend[0].purchases).toBe(42480);
     expect(dashAfterPay.body.data.metrics.totalReceivables).toBe(0);
     expect(dashAfterPay.body.data.metrics.paymentModeSplit).toEqual([{ name: 'UPI', value: 24780 }]);
 
