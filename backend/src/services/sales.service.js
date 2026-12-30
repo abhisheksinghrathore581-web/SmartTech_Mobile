@@ -48,18 +48,27 @@ async function prepareSalesItems(tenantId, items, status, session = null) {
   let totalTax = 0;
   const preparedItems = [];
   const seenImeiIds = new Set();
+  const productById = new Map();
+  const requestedQtyByProduct = new Map();
 
   for (const rawItem of items) {
-    const product = await findTenantRecord(Product, rawItem.productId, tenantId, {
-      label: 'Product',
-      session
-    });
+    const prodKey = String(rawItem.productId);
+    let product = productById.get(prodKey);
+    if (!product) {
+      product = await findTenantRecord(Product, rawItem.productId, tenantId, {
+        label: 'Product',
+        session
+      });
+      productById.set(prodKey, product);
+    }
 
     const quantity = Number(rawItem.quantity);
-    if (status === 'completed' && product.currentStock < quantity) {
+    const totalRequested = (requestedQtyByProduct.get(prodKey) || 0) + quantity;
+    requestedQtyByProduct.set(prodKey, totalRequested);
+    if (status === 'completed' && product.currentStock < totalRequested) {
       throw new ApiError(
         400,
-        `Insufficient stock for "${product.name}". Available: ${product.currentStock}, requested: ${quantity}.`
+        `Insufficient stock for "${product.name}". Available: ${product.currentStock}, requested: ${totalRequested}.`
       );
     }
 

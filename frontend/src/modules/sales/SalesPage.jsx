@@ -432,70 +432,133 @@ export function SalesPage() {
     [cart.items, cart.placeOfSupplyStateCode, cart.extraDiscount, selectedCustomerStateCode, shopSettings.stateCode]
   );
 
+  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+
+  const getProductRemainingStock = useCallback(
+    (productId, fallbackTrackImei = false) => {
+      const prod = productById.get(productId);
+      const availImeis = availableImeisByProduct.get(productId) || [];
+      if (prod?.trackImei || fallbackTrackImei) {
+        return prod ? Math.max(0, Math.min(Number(prod.currentStock ?? 0), availImeis.length)) : availImeis.length;
+      }
+      return Math.max(0, Number(prod?.currentStock ?? 0));
+    },
+    [productById, availableImeisByProduct]
+  );
+
+  const getLineMaxStock = useCallback(
+    (items, idx) => {
+      const target = items[idx];
+      if (!target) return 0;
+      const totalAvail = getProductRemainingStock(target.productId, target.trackImei);
+      const usedInOtherLines = items.reduce((sum, it, i) => {
+        if (i === idx || it.productId !== target.productId) return sum;
+        return sum + Math.max(0, parseInt(it.qty, 10) || 0);
+      }, 0);
+      return Math.max(0, totalAvail - usedInOtherLines);
+    },
+    [getProductRemainingStock]
+  );
+
   const addProductToCart = (prod) => {
-    if (prod.liveStock <= 0) {
+    const availStock = getProductRemainingStock(prod.id, prod.trackImei);
+    if (availStock <= 0) {
       notify(`${prod.name} is currently out of stock.`, 'error');
       return;
     }
-    setCart((prev) => {
-      const existingIdx = prev.items.findIndex((it) => it.productId === prod.id);
-      if (existingIdx >= 0 && !prod.trackImei) {
-        const curQty = prev.items[existingIdx].qty;
-        if (curQty + 1 > prod.liveStock) {
-          notify(`Only ${prod.liveStock} unit(s) available for ${prod.name}.`, 'error');
-          return prev;
-        }
-        return {
-          ...prev,
-          items: prev.items.map((it, i) => (i === existingIdx ? { ...it, qty: curQty + 1 } : it)),
-        };
-      }
-      if (existingIdx >= 0 && prod.trackImei) {
-        const curItem = prev.items[existingIdx];
-        const nextAvail = prod.availImeis.find((im) => !curItem.imeiIds.includes(im.id));
-        if (!nextAvail) {
-          notify(`No more in-stock IMEIs available for ${prod.name}.`, 'error');
-          return prev;
-        }
-        return {
-          ...prev,
-          items: prev.items.map((it, i) =>
-            i === existingIdx ? { ...it, qty: it.qty + 1, imeiIds: [...it.imeiIds, nextAvail.id] } : it
-          ),
-        };
+
+    const existingIdx = cart.items.findIndex((it) => it.productId === prod.id);
+    if (existingIdx >= 0) {
+      const curItem = cart.items[existingIdx];
+      const curQty = Math.max(0, parseInt(curItem.qty, 10) || 0);
+      const totalForProd = cart.items.reduce(
+        (sum, it) => (it.productId === prod.id ? sum + Math.max(0, parseInt(it.qty, 10) || 0) : sum),
+        0
+      );
+      if (totalForProd + 1 > availStock) {
+        notify(`Only ${availStock} unit(s) remaining in stock for ${prod.name}.`, 'error');
+        return;
       }
 
-      const firstImei = prod.trackImei ? prod.availImeis[0] : null;
-      return {
+      if (!prod.trackImei) {
+        setCart((prev) => ({
+          ...prev,
+          items: prev.items.map((it, i) => (i === existingIdx ? { ...it, qty: curQty + 1 } : it)),
+        }));
+        return;
+      }
+
+      const nextAvail = prod.availImeis.find((im) => !(curItem.imeiIds || []).includes(im.id));
+      if (!nextAvail) {
+        notify(`No more in-stock IMEIs available for ${prod.name}.`, 'error');
+        return;
+      }
+      setCart((prev) => ({
         ...prev,
-        items: [
-          ...prev.items,
-          {
-            productId: prod.id,
-            productName: prod.name,
-            variant: prod.variant || '',
-            hsnCode: prod.hsn || '8517',
-            qty: 1,
-            unitPrice: prod.sellingPrice || 0,
-            discount: 0,
-            discountType: 'flat',
-            gstRate: prod.gstRate ?? 18,
-            trackImei: Boolean(prod.trackImei),
-            imeiIds: firstImei ? [firstImei.id] : [],
-          },
-        ],
-      };
-    });
+        items: prev.items.map((it, i) =>
+          i === existingIdx ? { ...it, qty: curQty + 1, imeiIds: [...(it.imeiIds || []), nextAvail.id] } : it
+        ),
+      }));
+      return;
+    }
+
+    const firstImei = prod.trackImei ? prod.availImeis[0] : null;
+    if (prod.trackImei && !firstImei) {
+      notify(`No in-stock IMEIs available for ${prod.name}.`, 'error');
+      return;
+    }
+
+    setCart((prev) => ({
+      ...prev,
+      items: [
+        ...prev.items,
+        {
+          productId: prod.id,
+          productName: prod.name,
+          variant: prod.variant || '',
+          hsnCode: prod.hsn || '8517',
+          qty: 1,
+          unitPrice: prod.sellingPrice || 0,
+          discount: 0,
+          discountType: 'flat',
+          gstRate: prod.gstRate ?? 18,
+          trackImei: Boolean(prod.trackImei),
+          imeiIds: firstImei ? [firstImei.id] : [],
+        },
+      ],
+    }));
   };
 
   const updateCartLine = (idx, patch) => {
+    const currentItem = cart.items[idx];
+    if (!currentItem) return;
+
+    let normalizedPatch = patch;
+    if (patch.qty !== undefined) {
+      if (patch.qty === '') {
+        normalizedPatch = { ...patch, qty: '' };
+      } else {
+        const parsed = parseInt(patch.qty, 10);
+        const maxStock = getLineMaxStock(cart.items, idx);
+        let nextQty = Number.isFinite(parsed) ? Math.max(1, parsed) : 1;
+        if (maxStock <= 0) {
+          notify(`"${currentItem.productName}" has no remaining stock available.`, 'error');
+          nextQty = 1;
+        } else if (nextQty > maxStock) {
+          notify(`Only ${maxStock} unit(s) remaining in stock for "${currentItem.productName}".`, 'error');
+          nextQty = maxStock;
+        }
+        normalizedPatch = { ...patch, qty: nextQty };
+      }
+    }
+
     setCart((prev) => ({
       ...prev,
       items: prev.items.map((it, i) => {
         if (i !== idx) return it;
-        const next = { ...it, ...patch };
-        if (next.trackImei && patch.qty !== undefined) {
-          const targetLen = Math.max(1, Number(patch.qty) || 1);
+        const next = { ...it, ...normalizedPatch };
+        if (next.trackImei && normalizedPatch.qty !== undefined && normalizedPatch.qty !== '') {
+          const targetLen = Math.max(1, Number(normalizedPatch.qty) || 1);
           const cur = [...(next.imeiIds || [])];
           while (cur.length < targetLen) cur.push('');
           next.imeiIds = cur.slice(0, targetLen);
@@ -575,10 +638,27 @@ export function SalesPage() {
       nextDocNumber(shopSettings.invoicePrefix || 'ST/26-27/', sales, 'invoiceNumber');
 
     if (targetStatus === 'completed') {
+      const requestedQtyByProduct = new Map();
       const seenImeiIds = new Set();
       for (const it of cart.items) {
+        const qty = parseInt(it.qty, 10);
+        if (!Number.isFinite(qty) || qty < 1) {
+          notify(`Enter a valid quantity (at least 1) for "${it.productName}".`, 'error');
+          return;
+        }
+        const availStock = getProductRemainingStock(it.productId, it.trackImei);
+        const totalRequested = (requestedQtyByProduct.get(it.productId) || 0) + qty;
+        requestedQtyByProduct.set(it.productId, totalRequested);
+        if (totalRequested > availStock) {
+          notify(
+            availStock > 0
+              ? `Only ${availStock} unit(s) remaining in stock for "${it.productName}".`
+              : `"${it.productName}" is out of stock.`,
+            'error'
+          );
+          return;
+        }
         if (it.trackImei) {
-          const qty = Math.max(1, parseInt(it.qty, 10) || 1);
           const chosen = (it.imeiIds || []).slice(0, qty).filter(Boolean);
           if (chosen.length !== qty) {
             notify(`Select ${qty} in-stock IMEI serial(s) for "${it.productName}".`, 'error');
@@ -730,11 +810,25 @@ export function SalesPage() {
 
   const handleConfirmSavedDraftFromPreview = async (draftInv) => {
     try {
+      const requestedQtyByProduct = new Map();
       const imeiIdsByProduct = {};
       for (const it of draftInv.items || []) {
-        if (it.productId?.trackImei) {
-          const prodId = String(it.productId._id || it.productId);
-          const qty = Number(it.quantity) || 1;
+        const prodId = String(it.productId?._id || it.productId);
+        const trackImei = Boolean(it.productId?.trackImei);
+        const qty = Number(it.quantity) || 1;
+        const availStock = getProductRemainingStock(prodId, trackImei);
+        const totalRequested = (requestedQtyByProduct.get(prodId) || 0) + qty;
+        requestedQtyByProduct.set(prodId, totalRequested);
+        if (totalRequested > availStock) {
+          notify(
+            availStock > 0
+              ? `Only ${availStock} unit(s) remaining in stock for "${it.productId?.name || 'Product'}". Open draft in POS to adjust quantity.`
+              : `"${it.productId?.name || 'Product'}" is out of stock.`,
+            'error'
+          );
+          return;
+        }
+        if (trackImei) {
           const avail = (availableImeisByProduct.get(prodId) || []).slice(0, qty);
           if (avail.length < qty) {
             notify(`Not enough in-stock IMEIs for "${it.productId.name}". Open draft in POS to assign IMEIs.`, 'error');
@@ -1329,6 +1423,7 @@ export function SalesPage() {
               <div className="space-y-3">
                 {cart.items.map((item, idx) => {
                   const availImeis = availableImeisByProduct.get(item.productId) || [];
+                  const maxLineStock = getLineMaxStock(cart.items, idx);
                   const lineCalc = cartTotals.items[idx];
                   return (
                     <div key={`${item.productId}_${idx}`} className="border border-slate-200 rounded-xl p-3.5 space-y-3 bg-slate-50/40">
@@ -1356,12 +1451,35 @@ export function SalesPage() {
 
                       <div className="grid grid-cols-3 gap-2.5">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Qty</label>
+                          <div className="flex items-center justify-between gap-1 mb-1">
+                            <label className="block text-[11px] font-medium text-slate-600">Qty</label>
+                            <span
+                              className={`text-[10.5px] font-medium tabular-nums ${
+                                maxLineStock <= 0 ? 'text-red-600' : 'text-slate-400'
+                              }`}
+                            >
+                              {maxLineStock > 0 ? `Max ${maxLineStock}` : 'Out of stock'}
+                            </span>
+                          </div>
                           <input
                             type="number"
                             min="1"
+                            max={maxLineStock > 0 ? maxLineStock : 1}
+                            step="1"
                             value={item.qty}
-                            onChange={(e) => updateCartLine(idx, { qty: Math.max(1, Number(e.target.value) || 1) })}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === '') {
+                                updateCartLine(idx, { qty: '' });
+                                return;
+                              }
+                              updateCartLine(idx, { qty: raw });
+                            }}
+                            onBlur={() => {
+                              if (item.qty === '' || (parseInt(item.qty, 10) || 0) < 1) {
+                                updateCartLine(idx, { qty: 1 });
+                              }
+                            }}
                             className="w-full h-9.5 px-2.5 text-[13px] bg-white border border-slate-300 rounded-lg tabular-nums"
                           />
                         </div>
