@@ -383,21 +383,31 @@ export function InvoicePreviewModal({
   useEffect(() => {
     if (!open) {
       setZoom(100);
+      setPrinting(false);
       setNotice('');
     }
   }, [open]);
 
+  useEffect(() => {
+    setPrinting(false);
+    setNotice('');
+  }, [invoice?._id, invoice?.invoiceNumber]);
+
   if (!open || !invoice) return null;
 
   const handlePrint = async () => {
+    if (printing) return;
     setPrinting(true);
     setNotice('');
-    const res = await printInvoiceDocument({ invoice, customer, settings, totals, paidAmount, balanceAmount });
-    setPrinting(false);
-    if (res?.blocked) {
-      setNotice(
-        'Your preview window blocks direct print dialogs. A print-ready A4 PDF has been downloaded — open it and press Ctrl+P to print.'
-      );
+    try {
+      const res = await printInvoiceDocument({ invoice, customer, settings, totals, paidAmount, balanceAmount });
+      if (res?.blocked) {
+        setNotice(
+          'Your preview window blocks direct print dialogs. A print-ready A4 PDF has been downloaded — open it and press Ctrl+P to print.'
+        );
+      }
+    } finally {
+      setPrinting(false);
     }
   };
 

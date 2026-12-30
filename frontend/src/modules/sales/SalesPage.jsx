@@ -371,6 +371,20 @@ export function SalesPage() {
     }
   }, [moduleSubIntent, loading, customers, sales, startNewPOS, openInvoicePreviewById, clearIntent]);
 
+  useEffect(() => {
+    if (loading || tab !== 'pos' || cart.id || cart.items.length > 0 || cart.invoiceNumber) {
+      return;
+    }
+    const prefix = shopSettings.invoicePrefix || 'ST/26-27/';
+    setCart(
+      emptyDraft(
+        customers[0] || null,
+        shopSettings.stateCode,
+        nextDocNumber(prefix, sales, 'invoiceNumber')
+      )
+    );
+  }, [loading, tab, cart.id, cart.items.length, cart.invoiceNumber, customers, sales, shopSettings.invoicePrefix, shopSettings.stateCode]);
+
   const availableImeisByProduct = useMemo(() => {
     const map = new Map();
     availableImeis.forEach((im) => {
@@ -920,7 +934,13 @@ export function SalesPage() {
           { key: 'returns', label: 'Sales Returns (Credit Notes)', count: salesReturns.length },
         ]}
         activeTab={tab}
-        onTabChange={setTab}
+        onTabChange={(nextTab) => {
+          if (nextTab === 'pos' && !cart.id && !cart.invoiceNumber && cart.items.length === 0) {
+            startNewPOS();
+          } else {
+            setTab(nextTab);
+          }
+        }}
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -1211,7 +1231,7 @@ export function SalesPage() {
           {/* Right: Invoice Builder */}
           <div id="pos-cart-section" className="xl:col-span-7 bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] p-4 sm:p-5 space-y-4 scroll-mt-20">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-5">
+              <div className="sm:col-span-7">
                 <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Customer *</label>
                 <div className="flex gap-1.5">
                   <Select
@@ -1235,7 +1255,16 @@ export function SalesPage() {
                   </Select>
                   <button
                     type="button"
-                    onClick={() => setQuickCustOpen(true)}
+                    onClick={() => {
+                      setQuickCust({
+                        name: '',
+                        phone: '',
+                        gstin: '',
+                        city: '',
+                        stateCode: shopSettings.stateCode || '24',
+                      });
+                      setQuickCustOpen(true);
+                    }}
                     className="inline-flex items-center justify-center w-10 h-10 shrink-0 border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors"
                     title="Quick add customer"
                   >
@@ -1243,25 +1272,7 @@ export function SalesPage() {
                   </button>
                 </div>
               </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Invoice No.</label>
-                <input
-                  type="text"
-                  value={cart.invoiceNumber}
-                  onChange={(e) => setCart({ ...cart, invoiceNumber: e.target.value.toUpperCase() })}
-                  className="w-full h-10 px-2.5 text-[12.5px] font-mono border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Invoice Date</label>
-                <input
-                  type="date"
-                  value={cart.date}
-                  onChange={(e) => setCart({ ...cart, date: e.target.value })}
-                  className="w-full h-10 px-2 text-[13px] border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div className="sm:col-span-3">
+              <div className="sm:col-span-5">
                 <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Place of Supply</label>
                 <Select
                   value={cart.placeOfSupplyStateCode}
@@ -1275,10 +1286,29 @@ export function SalesPage() {
                   ))}
                 </Select>
               </div>
+              <div className="sm:col-span-6">
+                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Invoice No.</label>
+                <input
+                  type="text"
+                  value={cart.invoiceNumber}
+                  onChange={(e) => setCart({ ...cart, invoiceNumber: e.target.value.toUpperCase() })}
+                  placeholder={`${shopSettings.invoicePrefix || 'ST/26-27/'}001`}
+                  className="w-full h-10 px-3 text-[13px] font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="sm:col-span-6">
+                <label className="block text-[12.5px] font-medium text-slate-700 mb-1">Invoice Date</label>
+                <input
+                  type="date"
+                  value={cart.date}
+                  onChange={(e) => setCart({ ...cart, date: e.target.value })}
+                  className="w-full h-10 px-3 text-[13px] border border-slate-300 rounded-lg"
+                />
+              </div>
             </div>
 
             {/* Tax regime notice */}
-            <div className="text-[12px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 flex items-center justify-between">
+            <div className="text-[12px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
               <span>
                 Tax Regime:{' '}
                 <strong className="text-slate-900">
@@ -1296,54 +1326,21 @@ export function SalesPage() {
                 Click any product from the left panel to add it to this bill.
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {cart.items.map((item, idx) => {
                   const availImeis = availableImeisByProduct.get(item.productId) || [];
                   const lineCalc = cartTotals.items[idx];
                   return (
-                    <div key={`${item.productId}_${idx}`} className="border border-slate-200 rounded-xl p-3 sm:p-3.5 space-y-2.5 bg-slate-50/40">
-                      <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
-                        <div className="col-span-2 sm:col-span-4">
-                          <div className="text-[13.5px] font-semibold text-slate-900">{item.productName}</div>
-                          <div className="text-[11.5px] text-slate-500">
-                            {item.variant || 'Standard'} · GST {item.gstRate}%
+                    <div key={`${item.productId}_${idx}`} className="border border-slate-200 rounded-xl p-3.5 space-y-3 bg-slate-50/40">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[14px] font-semibold text-slate-900 truncate">{item.productName}</div>
+                          <div className="text-[12px] text-slate-500">
+                            {item.variant || 'Standard'} · HSN {item.hsnCode || '8517'} · GST {item.gstRate}%
                           </div>
                         </div>
-                        <div className="col-span-1 sm:col-span-2">
-                          <label className="block text-[11px] font-medium text-slate-500 mb-0.5">Qty</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={item.qty}
-                            onChange={(e) => updateCartLine(idx, { qty: Math.max(1, Number(e.target.value) || 1) })}
-                            className="w-full h-9.5 px-2.5 text-[13px] bg-white border border-slate-300 rounded-lg tabular-nums"
-                          />
-                        </div>
-                        <div className="col-span-1 sm:col-span-2">
-                          <label className="block text-[11px] font-medium text-slate-500 mb-0.5">Rate (₹)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={item.unitPrice}
-                            onChange={(e) => updateCartLine(idx, { unitPrice: Math.max(0, Number(e.target.value) || 0) })}
-                            className="w-full h-9.5 px-2.5 text-[13px] bg-white border border-slate-300 rounded-lg tabular-nums"
-                          />
-                        </div>
-                        <div className="col-span-1 sm:col-span-2">
-                          <label className="block text-[11px] font-medium text-slate-500 mb-0.5">Disc (₹)</label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={item.discount}
-                            disabled={!can('sales', 'discount')}
-                            onChange={(e) => updateCartLine(idx, { discount: Math.max(0, Number(e.target.value) || 0) })}
-                            className="w-full h-9.5 px-2.5 text-[13px] bg-white border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
-                          />
-                        </div>
-                        <div className="col-span-1 sm:col-span-2 flex items-center justify-between sm:justify-end gap-1.5 h-9.5">
-                          <span className="text-[13.5px] font-semibold text-slate-900 tabular-nums">
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[14px] font-semibold text-slate-900 tabular-nums">
                             {formatINR(lineCalc?.total || 0)}
                           </span>
                           <button
@@ -1357,12 +1354,52 @@ export function SalesPage() {
                         </div>
                       </div>
 
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Qty</label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={item.qty}
+                            onChange={(e) => updateCartLine(idx, { qty: Math.max(1, Number(e.target.value) || 1) })}
+                            className="w-full h-9.5 px-2.5 text-[13px] bg-white border border-slate-300 rounded-lg tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Rate (₹)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={item.unitPrice}
+                            onChange={(e) => updateCartLine(idx, { unitPrice: Math.max(0, Number(e.target.value) || 0) })}
+                            className="w-full h-9.5 px-2.5 text-[13px] bg-white border border-slate-300 rounded-lg tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Disc (₹)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={item.discount}
+                            disabled={!can('sales', 'discount')}
+                            onChange={(e) => updateCartLine(idx, { discount: Math.max(0, Number(e.target.value) || 0) })}
+                            className="w-full h-9.5 px-2.5 text-[13px] bg-white border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
+                          />
+                        </div>
+                      </div>
+
                       {item.trackImei && (
-                        <div className="pt-2 border-t border-slate-200/70">
+                        <div className="pt-2.5 border-t border-slate-200/70">
                           <div className="text-[11.5px] font-medium text-slate-600 mb-1.5">
                             Select {item.qty} in-stock IMEI serial(s):
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div
+                            className={`grid grid-cols-1 sm:grid-cols-2 gap-2 ${
+                              (item.imeiIds || []).length > 6 ? 'max-h-[180px] overflow-y-auto erp-scrollbar pr-0.5' : ''
+                            }`}
+                          >
                             {(item.imeiIds || []).map((val, k) => (
                               <Select
                                 key={k}
@@ -1392,8 +1429,8 @@ export function SalesPage() {
             )}
 
             {/* Payment & Totals */}
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 pt-3 border-t border-slate-200">
-              <div className="md:col-span-6 space-y-2.5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-3 border-t border-slate-200">
+              <div className="lg:col-span-6 space-y-2.5">
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11.5px] font-medium text-slate-700 mb-1">Payment Mode</label>
@@ -1416,14 +1453,15 @@ export function SalesPage() {
                       value={cart.extraDiscount}
                       disabled={!can('sales', 'discount')}
                       onChange={(e) => setCart({ ...cart, extraDiscount: Math.max(0, Number(e.target.value) || 0) })}
-                      className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-50"
+                      className="w-full h-9.5 px-2.5 text-[13px] border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-50"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-[11.5px] font-medium text-slate-700 mb-1">
-                    Amount Collected (leave blank for full payment)
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[11.5px] font-medium text-slate-700">Amount Collected (₹)</label>
+                    <span className="text-[11px] text-slate-400">Blank = full payment</span>
+                  </div>
                   <input
                     type="number"
                     min="0"
@@ -1431,7 +1469,7 @@ export function SalesPage() {
                     value={cart.initialPaid}
                     onChange={(e) => setCart({ ...cart, initialPaid: e.target.value })}
                     placeholder={`Full: ${formatINR(cartTotals.grandTotal)}`}
-                    className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg tabular-nums"
+                    className="w-full h-9.5 px-2.5 text-[13px] border border-slate-300 rounded-lg tabular-nums"
                   />
                 </div>
                 <div>
@@ -1441,12 +1479,12 @@ export function SalesPage() {
                     value={cart.notes}
                     onChange={(e) => setCart({ ...cart, notes: e.target.value })}
                     placeholder="Optional invoice notes..."
-                    className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg"
+                    className="w-full h-9.5 px-2.5 text-[13px] border border-slate-300 rounded-lg"
                   />
                 </div>
               </div>
 
-              <div className="md:col-span-6 bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-[13px] space-y-1.5 tabular-nums">
+              <div className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-[13px] space-y-1.5 tabular-nums">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Sub Total</span>
                   <span>{formatINR(cartTotals.subTotal, true)}</span>

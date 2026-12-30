@@ -663,12 +663,28 @@ export function buildPrintableInvoiceHTML({ invoice, customer, settings, totals,
 }
 
 /**
- * Prints the A4 invoice via a hidden iframe and detects if a preview sandbox
- * silently blocks print dialogs (missing allow-modals) using the beforeprint event.
+ * Prints the A4 invoice via a hidden iframe and reliably settles once printing
+ * finishes, is saved as PDF, is cancelled, or falls back to direct PDF download.
  */
 export function printInvoiceDocument(params) {
   return new Promise((resolve) => {
-    const html = buildPrintableInvoiceHTML(params);
+    const safeFallbackDownload = () => {
+      try {
+        downloadInvoicePDF(params);
+      } catch {
+        // ignore download errors so UI never locks in a printing state
+      }
+    };
+
+    let html = '';
+    try {
+      html = buildPrintableInvoiceHTML(params);
+    } catch {
+      safeFallbackDownload();
+      resolve({ ok: false, blocked: true });
+      return;
+    }
+
     const existing = document.getElementById('smarttech-print-iframe');
     if (existing) existing.remove();
 
@@ -683,61 +699,141 @@ export function printInvoiceDocument(params) {
     iframe.style.pointerEvents = 'none';
     iframe.style.border = '0';
     iframe.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(iframe);
 
     let dialogOpened = false;
+    let printTriggered = false;
     let settled = false;
+    let loadFailSafeTimer = null;
+    let triggerPrintTimer = null;
+    let fallbackTimer = null;
+    let focusResetTimer = null;
+    let removeTimer = null;
 
-    const cleanup = () => {
-      setTimeout(() => {
+    const removeIframeSoon = (delayMs = 1000) => {
+      clearTimeout(removeTimer);
+      removeTimer = setTimeout(() => {
         try {
-          iframe.remove();
+          if (iframe.parentNode) iframe.remove();
         } catch {
           // ignore
         }
-      }, 2000);
+      }, delayMs);
     };
 
-    const finish = (ok, blocked = false) => {
+    const cleanupListeners = () => {
+      clearTimeout(loadFailSafeTimer);
+      clearTimeout(triggerPrintTimer);
+      clearTimeout(fallbackTimer);
+      clearTimeout(focusResetTimer);
+      window.removeEventListener('afterprint', onHostAfterPrint);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+
+    const finish = (ok, blocked = false, removeDelayMs = 1500) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      cleanupListeners();
+      removeIframeSoon(removeDelayMs);
       resolve({ ok, blocked });
     };
 
-    iframe.onload = () => {
-      try {
-        const win = iframe.contentWindow;
-        if (!win) {
-          finish(false, true);
-          return;
+    function onHostAfterPrint() {
+      dialogOpened = true;
+      finish(true, false, 1000);
+    }
+
+    function onWindowFocus() {
+      clearTimeout(focusResetTimer);
+      focusResetTimer = setTimeout(() => {
+        if (dialogOpened) {
+          finish(true, false, 5000);
         }
-        win.addEventListener('beforeprint', () => {
-          dialogOpened = true;
-        });
-        win.addEventListener('afterprint', () => {
-          finish(true, false);
-        });
+      }, 250);
+    }
 
-        win.focus();
-        win.print();
-
-        // If running inside a sandboxed preview iframe without allow-modals,
-        // Chromium swallows win.print() silently without firing beforeprint.
-        setTimeout(() => {
-          if (!dialogOpened) {
-            downloadInvoicePDF(params);
-            finish(false, true);
-          } else {
-            finish(true, false);
-          }
-        }, 450);
-      } catch {
-        downloadInvoicePDF(params);
-        finish(false, true);
-      }
+    iframe.onerror = () => {
+      if (settled) return;
+      safeFallbackDownload();
+      finish(false, true, 1000);
     };
 
+    iframe.onload = () => {
+      if (printTriggered || settled) return;
+      printTriggered = true;
+      clearTimeout(loadFailSafeTimer);
+
+      // Defer one tick outside onload so Chromium commits iframe layout and
+      // never stalls synchronous onload print calls.
+      triggerPrintTimer = setTimeout(() => {
+        if (settled) return;
+        try {
+          const win = iframe.contentWindow;
+          if (!win) {
+            safeFallbackDownload();
+            finish(false, true, 1000);
+            return;
+          }
+
+          win.addEventListener('beforeprint', () => {
+            dialogOpened = true;
+          });
+          win.addEventListener('afterprint', () => {
+            dialogOpened = true;
+            finish(true, false, 1000);
+          });
+          window.addEventListener('afterprint', onHostAfterPrint);
+          window.addEventListener('focus', onWindowFocus);
+
+          const startedAt = Date.now();
+          win.focus();
+          win.print();
+          const elapsed = Date.now() - startedAt;
+
+          if (settled) return;
+
+          // If win.print() blocked until the user closed/saved the dialog,
+          // resolve promptly even if the browser skipped firing afterprint.
+          if (elapsed >= 250) {
+            finish(true, false, 1500);
+            return;
+          }
+
+          if (dialogOpened) {
+            win.addEventListener('afterprint', () => removeIframeSoon(1000), { once: true });
+            finish(true, false, 60000);
+            return;
+          }
+
+          // Otherwise wait briefly for beforeprint / afterprint:
+          // in sandboxed iframes without allow-modals, win.print() is swallowed silently.
+          fallbackTimer = setTimeout(() => {
+            if (settled) return;
+            if (!dialogOpened) {
+              safeFallbackDownload();
+              finish(false, true, 1000);
+            } else {
+              // Non-blocking print dialog opened; keep iframe alive briefly for print job
+              // while unlocking the toolbar button state.
+              win.addEventListener('afterprint', () => removeIframeSoon(1000), { once: true });
+              finish(true, false, 60000);
+            }
+          }, 450);
+        } catch {
+          safeFallbackDownload();
+          finish(false, true, 1000);
+        }
+      }, 30);
+    };
+
+    // Set listeners and srcdoc before appending so an initial about:blank load never races onload.
     iframe.srcdoc = html;
+    document.body.appendChild(iframe);
+
+    // Outer safety guard so the button can never stay stuck if onload fails to fire.
+    loadFailSafeTimer = setTimeout(() => {
+      if (printTriggered || settled) return;
+      safeFallbackDownload();
+      finish(false, true, 1000);
+    }, 2500);
   });
 }
