@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, RefreshCw, Eye, EyeOff } from 'lucide-react';
+import { Plus, Pencil, Trash2, RefreshCw, Eye, EyeOff, Shield, Users, Search, Layers } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
 import { formatDate, formatDateTime, formatINR, todayISO } from '../../utils/format';
@@ -8,6 +8,7 @@ import { DataTable } from '../../components/ui/DataTable';
 import { StatusText } from '../../components/ui/StatusText';
 import { Modal } from '../../components/ui/Modal';
 import { Select } from '../../components/ui/Select';
+import { SkeletonBlock } from '../../components/ui/Skeleton';
 
 const MODULE_GROUPS = [
   { key: 'dashboard', label: 'Dashboard', modules: ['dashboard'] },
@@ -66,7 +67,18 @@ export function StaffPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [updatingRoleId, setUpdatingRoleId] = useState(null);
+
+  const [roleModalOpen, setRoleModalOpen] = useState(false);
+  const [editingRole, setEditingRole] = useState(null);
+  const [roleForm, setRoleForm] = useState({
+    name: '',
+    description: '',
+    isActive: true,
+    permissionIds: [],
+  });
+  const [roleFormError, setRoleFormError] = useState('');
+  const [savingRole, setSavingRole] = useState(false);
+  const [roleSearch, setRoleSearch] = useState('');
 
   const loadStaffModule = useCallback(async () => {
     setLoading(true);
@@ -315,54 +327,206 @@ export function StaffPage() {
     });
   };
 
-  const isModuleEnabledForRole = (role, modGroup) => {
+  const isModuleEnabledForRole = useCallback((role, modGroup) => {
     const perms = role.permissions || [];
     return perms.some(
       (p) => modGroup.modules.includes(p.module) && p.action === 'read'
     );
-  };
+  }, []);
 
   const visibleModuleGroups = useMemo(
     () => MODULE_GROUPS.filter((g) => can(g.key, 'view')),
     [can]
   );
 
-  const toggleModuleAccess = async (role, modGroup) => {
-    if (role.name === 'Owner') return;
-    const currentlyEnabled = isModuleEnabledForRole(role, modGroup);
-    const currentPerms = role.permissions || [];
-    const groupModuleSet = new Set(modGroup.modules);
+  const ownerAllowedPermissionIdSet = useMemo(() => {
+    const ownerRole = roles.find((r) => r.name === 'Owner');
+    if (!ownerRole || !Array.isArray(ownerRole.permissionIds) || ownerRole.permissionIds.length === 0) {
+      return null;
+    }
+    return new Set(ownerRole.permissionIds.map((id) => String(id)));
+  }, [roles]);
 
-    let nextPermissionIds;
-    if (currentlyEnabled) {
-      nextPermissionIds = currentPerms
-        .filter((p) => !groupModuleSet.has(p.module))
-        .map((p) => String(p._id));
-    } else {
-      const existingIds = new Set(currentPerms.map((p) => String(p._id)));
+  const roleRows = useMemo(() => {
+    const userCounts = new Map();
+    for (const u of usersList) {
+      const rId = u.roleId?._id ? String(u.roleId._id) : u.roleId ? String(u.roleId) : '';
+      if (rId) {
+        userCounts.set(rId, (userCounts.get(rId) || 0) + 1);
+      }
+    }
+
+    return roles.map((role) => {
+      const enabledModules = visibleModuleGroups
+        .filter((g) => isModuleEnabledForRole(role, g))
+        .map((g) => g.label);
+      return {
+        ...role,
+        id: String(role._id),
+        isActive: role.isActive !== false,
+        staffCount: userCounts.get(String(role._id)) || 0,
+        enabledModules,
+        enabledModulesSummary: role.name === 'Owner' ? 'All enabled store modules' : enabledModules.join(', '),
+      };
+    });
+  }, [roles, usersList, visibleModuleGroups, isModuleEnabledForRole]);
+
+  const filteredRoleRows = useMemo(() => {
+    const q = roleSearch.trim().toLowerCase();
+    if (!q) return roleRows;
+    return roleRows.filter(
+      (r) =>
+        String(r.name || '').toLowerCase().includes(q) ||
+        String(r.description || '').toLowerCase().includes(q) ||
+        String(r.enabledModulesSummary || '').toLowerCase().includes(q)
+    );
+  }, [roleRows, roleSearch]);
+
+  const openNewRole = () => {
+    setEditingRole(null);
+    setRoleFormError('');
+    setRoleForm({
+      name: '',
+      description: '',
+      isActive: true,
+      permissionIds: [],
+    });
+    setRoleModalOpen(true);
+  };
+
+  const openEditRole = (role) => {
+    setEditingRole(role);
+    setRoleFormError('');
+    setRoleForm({
+      name: role.name || '',
+      description: role.description || '',
+      isActive: role.isActive !== false,
+      permissionIds: Array.isArray(role.permissionIds) ? role.permissionIds.map((id) => String(id)) : [],
+    });
+    setRoleModalOpen(true);
+  };
+
+  const isGroupSelectedInForm = (modGroup) => {
+    const selectedSet = new Set(roleForm.permissionIds);
+    return allPermissions.some(
+      (p) => modGroup.modules.includes(p.module) && p.action === 'read' && selectedSet.has(String(p._id))
+    );
+  };
+
+  const toggleFormModuleGroup = (modGroup) => {
+    const currentlySelected = isGroupSelectedInForm(modGroup);
+    const groupModuleSet = new Set(modGroup.modules);
+    const currentSet = new Set(roleForm.permissionIds);
+
+    if (currentlySelected) {
       for (const perm of allPermissions) {
         if (groupModuleSet.has(perm.module)) {
-          existingIds.add(String(perm._id));
+          currentSet.delete(String(perm._id));
         }
       }
-      nextPermissionIds = Array.from(existingIds);
+    } else {
+      for (const perm of allPermissions) {
+        const permId = String(perm._id);
+        if (
+          groupModuleSet.has(perm.module) &&
+          (!ownerAllowedPermissionIdSet || ownerAllowedPermissionIdSet.has(permId))
+        ) {
+          currentSet.add(permId);
+        }
+      }
     }
 
-    setUpdatingRoleId(String(role._id));
+    setRoleForm((prev) => ({
+      ...prev,
+      permissionIds: Array.from(currentSet),
+    }));
+  };
+
+  const selectAllFormModules = () => {
+    const allowedModuleSet = new Set(visibleModuleGroups.flatMap((g) => g.modules));
+    const nextIds = allPermissions
+      .filter((perm) => {
+        const permId = String(perm._id);
+        return (
+          allowedModuleSet.has(perm.module) &&
+          (!ownerAllowedPermissionIdSet || ownerAllowedPermissionIdSet.has(permId))
+        );
+      })
+      .map((perm) => String(perm._id));
+    setRoleForm((prev) => ({ ...prev, permissionIds: nextIds }));
+  };
+
+  const clearAllFormModules = () => {
+    setRoleForm((prev) => ({ ...prev, permissionIds: [] }));
+  };
+
+  const handleRoleSubmit = async (e) => {
+    e.preventDefault();
+    setRoleFormError('');
+
+    const trimmedName = String(roleForm.name || '').trim();
+    if (!trimmedName) {
+      setRoleFormError('Role name is required.');
+      return;
+    }
+
+    setSavingRole(true);
     try {
-      await api.roles.assignPermissions(role._id, nextPermissionIds);
-      notify(`Updated ${modGroup.label} access for ${role.name}.`, 'success');
+      const payload = {
+        name: trimmedName,
+        description: String(roleForm.description || '').trim(),
+        isActive: Boolean(roleForm.isActive),
+        permissionIds: roleForm.permissionIds,
+      };
+
+      if (editingRole?._id) {
+        await api.roles.update(editingRole._id, payload);
+        notify(`Role "${trimmedName}" updated.`, 'success');
+      } else {
+        await api.roles.create(payload);
+        notify(`Role "${trimmedName}" created.`, 'success');
+      }
+
+      setRoleModalOpen(false);
       await loadStaffModule();
     } catch (err) {
-      notify(extractApiError(err, 'Failed to update role permissions.'), 'error');
+      setRoleFormError(extractApiError(err, 'Failed to save role.'));
     } finally {
-      setUpdatingRoleId(null);
+      setSavingRole(false);
     }
+  };
+
+  const handleDeleteRole = (role) => {
+    requestConfirm({
+      title: `Delete "${role.name}" role?`,
+      message: 'This permanently deletes the role and its permission mappings. Roles assigned to existing users cannot be deleted.',
+      confirmLabel: 'Delete Role',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await api.roles.remove(role._id);
+          notify(`Role "${role.name}" removed.`, 'success');
+          await loadStaffModule();
+        } catch (err) {
+          notify(extractApiError(err, 'Failed to delete role.'), 'error');
+        }
+      },
+    });
   };
 
   const canCreateStaff = can('staff', 'create');
   const canEditStaff = can('staff', 'edit');
   const canDeleteStaff = can('staff', 'delete');
+  const hasFullRoleFallback =
+    currentUser?.role === 'Owner' ||
+    currentUser?.isPlatformSuperAdmin ||
+    !currentUser?.backendAuthenticated;
+  const canCreateRole =
+    hasFullRoleFallback || Boolean(currentUser?.permissions?.includes('role:create'));
+  const canEditRole =
+    hasFullRoleFallback || Boolean(currentUser?.permissions?.includes('role:update'));
+  const canDeleteRole =
+    hasFullRoleFallback || Boolean(currentUser?.permissions?.includes('role:delete'));
 
   return (
     <div>
@@ -395,6 +559,16 @@ export function StaffPage() {
               >
                 <Plus className="w-4 h-4" />
                 Add Staff
+              </button>
+            )}
+            {tab === 'roles' && canCreateRole && (
+              <button
+                type="button"
+                onClick={openNewRole}
+                className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs cursor-pointer transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                Create Role
               </button>
             )}
           </div>
@@ -512,57 +686,178 @@ export function StaffPage() {
       )}
 
       {tab === 'roles' && (
-        <div className="bg-white border border-slate-200 rounded-xl shadow-[var(--erp-shadow-xs)] overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/50">
-            <h2 className="text-[15.5px] font-semibold text-slate-900">Module Access Matrix</h2>
-            <p className="text-[12.5px] text-slate-500 mt-0.5">
-              Toggle ERP module permissions per role in MongoDB (`RolePermission`). Owner retains full unrestricted access.
-            </p>
+        <div className="space-y-4">
+          {/* Search & Count Toolbar */}
+          <div className="bg-white border border-slate-200/90 rounded-xl px-4 py-3 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={roleSearch}
+                onChange={(e) => setRoleSearch(e.target.value)}
+                placeholder="Search roles, descriptions, modules..."
+                className="w-full h-9.5 pl-9 pr-3 text-[13px] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-[#2563EB]"
+              />
+            </div>
+            <div className="flex items-center justify-between sm:justify-end gap-2 text-[12.5px] text-slate-500">
+              <span>
+                Showing <span className="font-semibold text-slate-800 tabular-nums">{filteredRoleRows.length}</span> of{' '}
+                <span className="font-semibold text-slate-800 tabular-nums">{roleRows.length}</span> roles
+              </span>
+            </div>
           </div>
-          <div className="overflow-x-auto erp-scrollbar">
-            <table className="w-full text-left border-collapse text-[13.5px]">
-              <thead className="bg-slate-50 border-b border-slate-200 text-[12px] font-semibold text-slate-600">
-                <tr>
-                  <th className="px-5 py-3 sticky left-0 z-10 bg-slate-50 border-r border-slate-200/70">ERP Module</th>
-                  {roles.map((role) => (
-                    <th key={role._id} className="px-4 py-3 text-center whitespace-nowrap">
-                      {role.name}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {visibleModuleGroups.map((modGroup) => (
-                  <tr key={modGroup.key} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="px-5 py-3 font-medium text-slate-800 sticky left-0 z-10 bg-white border-r border-slate-100 whitespace-nowrap">
-                      {modGroup.label}
-                    </td>
-                    {roles.map((role) => {
-                      const allowed = isModuleEnabledForRole(role, modGroup);
-                      const disabled =
-                        role.name === 'Owner' ||
-                        !canEditStaff ||
-                        updatingRoleId === String(role._id);
-                      return (
-                        <td key={role._id} className="px-4 py-2 text-center">
-                          <label className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={allowed}
-                              disabled={disabled}
-                              aria-label={`${modGroup.label} permission for ${role.name}`}
-                              onChange={() => toggleModuleAccess(role, modGroup)}
-                              className="w-4 h-4 accent-[#2563EB] cursor-pointer disabled:cursor-not-allowed"
-                            />
-                          </label>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+
+          {/* Roles Card Grid */}
+          {loading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <SkeletonBlock key={idx} className="h-52 w-full rounded-xl" />
+              ))}
+            </div>
+          ) : filteredRoleRows.length === 0 ? (
+            <div className="bg-white border border-dashed border-slate-300 rounded-xl px-6 py-12 text-center">
+              <div className="w-11 h-11 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+                <Shield className="w-5 h-5" />
+              </div>
+              <div className="text-[14.5px] font-semibold text-slate-900">
+                {roleRows.length === 0 ? 'No roles found' : 'No roles match your search'}
+              </div>
+              <p className="text-[13px] text-slate-500 mt-1 max-w-md mx-auto">
+                {roleRows.length === 0
+                  ? 'Click "+ Create Role" to create a custom role and configure module access permissions.'
+                  : 'Try clearing your search query or create a new role.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filteredRoleRows.map((role) => {
+                const isOwner = role.name === 'Owner';
+                const moduleList = role.enabledModules || [];
+                const previewModules = moduleList.slice(0, 4);
+                const extraModuleCount = Math.max(0, moduleList.length - previewModules.length);
+                const activeModuleCount = isOwner ? visibleModuleGroups.length : moduleList.length;
+
+                return (
+                  <div
+                    key={role.id}
+                    className="bg-white border border-slate-200/90 rounded-xl p-5 shadow-[var(--erp-shadow-xs)] hover:border-slate-300 transition-colors flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-3.5">
+                      {/* Card Top Row */}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                              isOwner
+                                ? 'bg-blue-50 text-[#2563EB] border-blue-200/80'
+                                : 'bg-slate-50 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            <Shield className="w-4.5 h-4.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h3 className="text-[15px] font-semibold text-slate-900 truncate">
+                                {role.name}
+                              </h3>
+                              {isOwner && (
+                                <span className="rounded bg-blue-50 border border-blue-200 px-1.5 py-0.5 text-[10.5px] font-medium text-[#2563EB]">
+                                  System Owner
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[12.5px] text-slate-500 mt-0.5 line-clamp-2">
+                              {role.description || 'No description provided'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0">
+                          <StatusText status={role.isActive ? 'active' : 'inactive'} />
+                        </div>
+                      </div>
+
+                      {/* Stats Strip */}
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-slate-600 pt-1">
+                        <span className="inline-flex items-center gap-1.5 tabular-nums">
+                          <Users className="w-3.5 h-3.5 text-slate-400" />
+                          {role.staffCount} {role.staffCount === 1 ? 'user' : 'users'}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 tabular-nums">
+                          <Layers className="w-3.5 h-3.5 text-slate-400" />
+                          {activeModuleCount} / {visibleModuleGroups.length} modules
+                        </span>
+                      </div>
+
+                      {/* Assigned Modules Badges */}
+                      <div className="pt-1">
+                        {isOwner ? (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-md text-[11.5px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                            All enabled store modules
+                          </span>
+                        ) : moduleList.length === 0 ? (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-md text-[11.5px] text-slate-400 bg-slate-50 border border-slate-200/80">
+                            No module permissions assigned
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {previewModules.map((label) => (
+                              <span
+                                key={label}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md text-[11.5px] font-medium bg-blue-50 text-[#1D4ED8] border border-blue-200/80"
+                              >
+                                {label}
+                              </span>
+                            ))}
+                            {extraModuleCount > 0 && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11.5px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                                +{extraModuleCount} more
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Card Footer Actions */}
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                      {isOwner ? (
+                        <span className="text-[12px] text-slate-400">
+                          Managed by Super Admin
+                        </span>
+                      ) : (
+                        <>
+                          {canEditRole ? (
+                            <button
+                              type="button"
+                              onClick={() => openEditRole(role)}
+                              className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[36px] text-[12.5px] font-medium text-[#2563EB] bg-blue-50/70 hover:bg-blue-100/80 border border-blue-200 rounded-lg cursor-pointer transition-colors"
+                            >
+                              <Shield className="w-3.5 h-3.5" />
+                              Edit Permission
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+                          {canDeleteRole && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRole(role)}
+                              disabled={role.staffCount > 0}
+                              className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-500 disabled:hover:border-transparent"
+                              title={role.staffCount > 0 ? 'Reassign users before deleting this role' : 'Delete role'}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -730,9 +1025,11 @@ export function StaffPage() {
                   className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">-- Select Role --</option>
-                  {roles.map((r) => (
-                    <option key={r._id} value={r._id}>{r.name}</option>
-                  ))}
+                  {roles
+                    .filter((r) => r.isActive !== false || String(r._id) === form.roleId)
+                    .map((r) => (
+                      <option key={r._id} value={r._id}>{r.name}</option>
+                    ))}
                 </Select>
               </div>
               <div>
@@ -769,6 +1066,134 @@ export function StaffPage() {
             />
             Account active (allow login)
           </label>
+        </form>
+      </Modal>
+
+      <Modal
+        open={roleModalOpen}
+        onClose={() => {
+          if (!savingRole) setRoleModalOpen(false);
+        }}
+        title={editingRole ? `Edit Role: ${editingRole.name}` : 'Create New Role'}
+        subtitle="Configure the role details and select which ERP modules this role can access."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setRoleModalOpen(false)}
+              disabled={savingRole}
+              className="px-4 py-2 text-[13px] border border-slate-300 rounded-lg cursor-pointer disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="role-form"
+              disabled={savingRole}
+              className="px-4 py-2 text-[13.5px] font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg cursor-pointer disabled:opacity-60 transition-colors"
+            >
+              {savingRole ? 'Saving...' : editingRole ? 'Save Role' : 'Create Role'}
+            </button>
+          </>
+        }
+      >
+        <form id="role-form" onSubmit={handleRoleSubmit} className="space-y-4">
+          {roleFormError && (
+            <div className="text-[12.5px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {roleFormError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Role Name *</label>
+              <input
+                type="text"
+                required
+                value={roleForm.name}
+                onChange={(e) => setRoleForm({ ...roleForm, name: e.target.value })}
+                placeholder="e.g. Store Supervisor"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-slate-700 mb-1">Description</label>
+              <input
+                type="text"
+                value={roleForm.description}
+                onChange={(e) => setRoleForm({ ...roleForm, description: e.target.value })}
+                placeholder="Short summary of responsibilities"
+                className="w-full h-9.5 px-3 text-[13px] border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-[13px] text-slate-700">
+            <input
+              type="checkbox"
+              checked={Boolean(roleForm.isActive)}
+              onChange={(e) => setRoleForm({ ...roleForm, isActive: e.target.checked })}
+            />
+            Active role (available for staff assignment)
+          </label>
+
+          <div className="pt-3 border-t border-slate-200">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div>
+                <div className="text-[12.5px] font-semibold text-slate-900">Module Access Permissions</div>
+                <div className="text-[11.5px] text-slate-500">
+                  Selected: {visibleModuleGroups.filter((g) => isGroupSelectedInForm(g)).length} / {visibleModuleGroups.length} modules
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={selectAllFormModules}
+                  className="text-[12px] font-medium text-[#2563EB] hover:underline cursor-pointer"
+                >
+                  Select all
+                </button>
+                <span className="text-slate-300">·</span>
+                <button
+                  type="button"
+                  onClick={clearAllFormModules}
+                  className="text-[12px] font-medium text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[280px] overflow-y-auto erp-scrollbar pr-0.5">
+              {visibleModuleGroups.map((modGroup) => {
+                const checked = isGroupSelectedInForm(modGroup);
+                return (
+                  <label
+                    key={modGroup.key}
+                    className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      checked
+                        ? 'border-blue-300 bg-blue-50/50'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleFormModuleGroup(modGroup)}
+                      className="mt-0.5 w-4 h-4 accent-[#2563EB] cursor-pointer"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-slate-900">{modGroup.label}</div>
+                      <div className="text-[11px] text-slate-500 capitalize truncate">
+                        {modGroup.modules.map((m) => m.replace(/_/g, ' ')).join(', ')}
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
         </form>
       </Modal>
     </div>

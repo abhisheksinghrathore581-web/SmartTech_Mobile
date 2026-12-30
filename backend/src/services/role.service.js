@@ -60,9 +60,14 @@ async function getRoleWithPermissions(tenantId, roleId) {
 }
 
 async function createRole(tenantId, data) {
+  const trimmedName = String(data.name || '').trim();
+  if (['owner', 'super admin'].includes(trimmedName.toLowerCase())) {
+    throw new ApiError(400, `Role name "${trimmedName}" is reserved.`);
+  }
+
   const role = await Role.create({
     tenantId,
-    name: data.name,
+    name: trimmedName,
     description: data.description || '',
     isActive: data.isActive !== undefined ? data.isActive : true
   });
@@ -76,8 +81,17 @@ async function createRole(tenantId, data) {
 
 async function updateRole(tenantId, roleId, data) {
   const role = await findTenantRecord(Role, roleId, tenantId, { label: 'Role' });
+  if (role.name === 'Owner') {
+    throw new ApiError(403, 'Store Owner role and its entitlements are managed by the Platform Super Admin.');
+  }
 
-  if (data.name !== undefined) role.name = data.name;
+  if (data.name !== undefined) {
+    const trimmedName = String(data.name || '').trim();
+    if (['owner', 'super admin'].includes(trimmedName.toLowerCase())) {
+      throw new ApiError(400, `Role name "${trimmedName}" is reserved.`);
+    }
+    role.name = trimmedName;
+  }
   if (data.description !== undefined) role.description = data.description;
   if (data.isActive !== undefined) role.isActive = data.isActive;
 
@@ -92,6 +106,9 @@ async function updateRole(tenantId, roleId, data) {
 
 async function deleteRole(tenantId, roleId) {
   const role = await findTenantRecord(Role, roleId, tenantId, { label: 'Role' });
+  if (role.name === 'Owner') {
+    throw new ApiError(403, 'Store Owner role cannot be deleted.');
+  }
   const assignedUsers = await User.countDocuments({ tenantId, roleId: role._id });
   if (assignedUsers > 0) {
     throw new ApiError(409, 'Cannot delete role assigned to existing users.');

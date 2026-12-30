@@ -1064,6 +1064,42 @@ describe('SmartTech Mobile ERP API & Business Logic Integration Tests', () => {
     expect(updRolePermsRes.status).toBe(200);
     expect(updRolePermsRes.body.data.permissions).toHaveLength(1);
 
+    const createRoleRes = await request(app)
+      .post('/api/roles')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        name: 'Store Supervisor',
+        description: 'Supervises billing and counter stock',
+        isActive: true,
+        permissionIds: [dashboardReadPerm._id]
+      });
+    expect(createRoleRes.status).toBe(201);
+    expect(createRoleRes.body.data.name).toBe('Store Supervisor');
+
+    const reservedRoleRes = await request(app)
+      .post('/api/roles')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ name: 'Owner', permissionIds: [] });
+    expect(reservedRoleRes.status).toBe(400);
+
+    const ownerRoleRecord = rolesListRes.body.data.find((r) => r.name === 'Owner');
+    const deleteOwnerRes = await request(app)
+      .delete(`/api/roles/${ownerRoleRecord._id}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(deleteOwnerRes.status).toBe(403);
+
+    const updCustomRoleRes = await request(app)
+      .put(`/api/roles/${createRoleRes.body.data._id}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ description: 'Updated supervisor description' });
+    expect(updCustomRoleRes.status).toBe(200);
+    expect(updCustomRoleRes.body.data.description).toBe('Updated supervisor description');
+
+    const delCustomRoleRes = await request(app)
+      .delete(`/api/roles/${createRoleRes.body.data._id}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(delCustomRoleRes.status).toBe(200);
+
     const delStaffRes = await request(app)
       .delete(`/api/staff/${createdStaffId}`)
       .set('Authorization', `Bearer ${ownerToken}`);
