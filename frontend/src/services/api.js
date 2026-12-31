@@ -1,7 +1,13 @@
 import axios from 'axios';
 
 const TOKEN_STORAGE_KEY = 'smarttech_mobile_erp_token_v1';
-const DEFAULT_API_BASE_URL = 'http://localhost:5000/api';
+const DEFAULT_API_BASE_URL = 'https://smarttech-mobile.onrender.com/api';
+
+function normalizeApiBaseUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_API_BASE_URL;
+  return trimmed.endsWith('/api') ? trimmed : `${trimmed}/api`;
+}
 
 function resolveBaseUrl() {
   const configured =
@@ -9,9 +15,11 @@ function resolveBaseUrl() {
     import.meta.env &&
     import.meta.env.VITE_API_BASE_URL;
 
-  const base = configured ? String(configured).trim() : DEFAULT_API_BASE_URL;
-  return base.replace(/\/+$/, '');
+  return normalizeApiBaseUrl(configured || DEFAULT_API_BASE_URL);
 }
+
+export const API_BASE_URL = resolveBaseUrl();
+export const API_ORIGIN = API_BASE_URL.replace(/\/api$/i, '') || API_BASE_URL;
 
 export function getAuthToken() {
   if (typeof window === 'undefined') return null;
@@ -43,8 +51,8 @@ export function clearAuthToken() {
  * Shared Axios instance configured for SmartTech Mobile ERP backend REST APIs.
  */
 export const apiClient = axios.create({
-  baseURL: resolveBaseUrl(),
-  timeout: 15000,
+  baseURL: API_BASE_URL,
+  timeout: 60000,
   headers: {
     'Content-Type': 'application/json'
   }

@@ -1,6 +1,0 @@
-{
-  "name": "SmartTech Mobile ERP",
-  "description": "Mobile retail shop billing, IMEI inventory, GST invoicing, and accounts ERP for SmartTech Mobile Store, Jaipur.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

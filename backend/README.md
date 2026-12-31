@@ -53,12 +53,6 @@ Health check endpoint:
 GET /api/health
 ```
 
-### Run Tests
-
-```bash
-npm test
-```
-
 ## Architecture Overview
 
 - `src/config/`: Environment validation, MongoDB connection/transaction helper, Express app settings.

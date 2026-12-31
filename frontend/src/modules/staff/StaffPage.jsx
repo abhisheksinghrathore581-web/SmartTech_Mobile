@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, RefreshCw, Eye, EyeOff, Shield, Users, Search, Layers } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import { api } from '../../services/api';
+import { api, API_ORIGIN } from '../../services/api';
 import { formatDate, formatDateTime, formatINR, todayISO } from '../../utils/format';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { DataTable } from '../../components/ui/DataTable';
@@ -118,7 +118,7 @@ export function StaffPage() {
       );
     } catch (err) {
       if (!err?.status) {
-        setLoadError('Cannot reach backend server at http://localhost:5000. Ensure backend is running and click Retry.');
+        setLoadError(`Cannot reach backend server at ${API_ORIGIN}. Ensure the server is online and click Retry.`);
       } else {
         setLoadError(extractApiError(err, 'Failed to load staff & permissions from database.'));
       }
