@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, RefreshCw, Eye, EyeOff, Shield, Users, Search, Layers } from 'lucide-react';
+import { Plus, Pencil, Trash2, RefreshCw, Eye, EyeOff, Shield, Users, Search, Layers, Lock } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
 import { api, API_ORIGIN } from '../../services/api';
 import { formatDate, formatDateTime, formatINR, todayISO } from '../../utils/format';
@@ -212,7 +212,19 @@ export function StaffPage() {
     setModalOpen(true);
   };
 
+  const canEditRow = useCallback(
+    (row) => {
+      if (!canEditStaff) return false;
+      if (row?.roleName === 'Owner') {
+        return Boolean(row.userId && currentUser?.id && String(row.userId) === String(currentUser.id));
+      }
+      return true;
+    },
+    [canEditStaff, currentUser?.id]
+  );
+
   const openEdit = (row) => {
+    if (!canEditRow(row)) return;
     const resolvedRoleId = row.roleId || (nonOwnerDefaultRole ? String(nonOwnerDefaultRole._id) : '');
     setEditing(row);
     setShowPassword(false);
@@ -679,30 +691,41 @@ export function StaffPage() {
               label: 'Actions',
               sortable: false,
               align: 'right',
-              render: (r) => (
-                <div className="inline-flex items-center gap-1">
-                  {canEditStaff && (
-                    <button
-                      type="button"
-                      onClick={() => openEdit(r)}
-                      className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 cursor-pointer transition-colors"
-                      title="Edit staff"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                  )}
-                  {canDeleteStaff && r.userId !== currentUser?.id && r.roleName !== 'Owner' && (
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(r)}
-                      className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
-                      title="Delete staff"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              ),
+              render: (r) => {
+                const isProtectedOwner = r.roleName === 'Owner' && (!r.userId || String(r.userId) !== String(currentUser?.id || ''));
+                return (
+                  <div className="inline-flex items-center gap-1">
+                    {canEditRow(r) ? (
+                      <button
+                        type="button"
+                        onClick={() => openEdit(r)}
+                        className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 cursor-pointer transition-colors"
+                        title="Edit staff"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    ) : isProtectedOwner ? (
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 text-[11px] font-medium whitespace-nowrap"
+                        title="Tenant Admin can only be edited by himself"
+                      >
+                        <Lock className="w-3 h-3 shrink-0" />
+                        Protected
+                      </span>
+                    ) : null}
+                    {canDeleteStaff && r.userId !== currentUser?.id && r.roleName !== 'Owner' && (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(r)}
+                        className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
+                        title="Delete staff"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                );
+              },
             },
           ]}
         />
@@ -1049,8 +1072,10 @@ export function StaffPage() {
               <div>
                 <label className="block text-[12px] font-medium text-slate-700 mb-1">Role</label>
                 <Select
+                  disabled={editing?.roleName === 'Owner'}
                   value={form.roleId || ''}
                   onChange={(e) => {
+                    if (editing?.roleName === 'Owner') return;
                     const nextRoleId = e.target.value;
                     const selectedRole = roleMap.get(nextRoleId);
                     setForm((prev) => ({
@@ -1059,11 +1084,20 @@ export function StaffPage() {
                       designation: selectedRole?.name || '',
                     }));
                   }}
-                  className="w-full h-9 px-2.5 text-[13px] border border-slate-300 rounded-lg bg-white"
+                  className={`w-full h-9 px-2.5 text-[13px] rounded-lg ${
+                    editing?.roleName === 'Owner'
+                      ? 'border border-slate-200 bg-slate-50 text-slate-600 cursor-not-allowed'
+                      : 'border border-slate-300 bg-white'
+                  }`}
                 >
                   <option value="">-- Select Role --</option>
                   {roles
-                    .filter((r) => r.isActive !== false || String(r._id) === form.roleId)
+                    .filter((r) => {
+                      if (editing?.roleName === 'Owner') {
+                        return r.name === 'Owner' || String(r._id) === form.roleId;
+                      }
+                      return r.name !== 'Owner' && (r.isActive !== false || String(r._id) === form.roleId);
+                    })
                     .map((r) => (
                       <option key={r._id} value={r._id}>{r.name}</option>
                     ))}
@@ -1095,13 +1129,21 @@ export function StaffPage() {
               </div>
             </div>
           </div>
-          <label className="flex items-center gap-2 text-[13px] text-slate-700 pt-1">
+          <label className={`flex items-center gap-2 text-[13px] pt-1 ${editing?.roleName === 'Owner' ? 'text-slate-500 cursor-not-allowed' : 'text-slate-700'}`}>
             <input
               type="checkbox"
+              disabled={editing?.roleName === 'Owner'}
               checked={Boolean(form.isActive)}
-              onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+              onChange={(e) => {
+                if (editing?.roleName !== 'Owner') {
+                  setForm({ ...form, isActive: e.target.checked });
+                }
+              }}
             />
-            Account active (allow login)
+            <span>
+              Account active (allow login)
+              {editing?.roleName === 'Owner' && ' — locked for Tenant Admin'}
+            </span>
           </label>
         </form>
       </Modal>

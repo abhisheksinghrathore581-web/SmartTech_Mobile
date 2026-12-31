@@ -13,6 +13,12 @@ const STAFF_POPULATE = {
   populate: { path: 'roleId', select: 'name isActive' }
 };
 
+async function isOwnerUser(tenantId, userId) {
+  if (!userId) return false;
+  const user = await User.findOne({ _id: userId, tenantId }).populate('roleId', 'name').lean();
+  return user?.roleId?.name === 'Owner';
+}
+
 function formatStaff(doc) {
   const item = typeof doc.toObject === 'function' ? doc.toObject() : doc;
   const userObj = item.userId && typeof item.userId === 'object' ? item.userId : null;
@@ -56,9 +62,13 @@ const getStaffById = asyncHandler(async (req, res) => {
 });
 
 const createStaff = asyncHandler(async (req, res) => {
+  const actingUserId = String(req.user._id || req.user.id || '');
   let userId = null;
   if (req.body.userId) {
     const user = await findTenantRecord(User, req.body.userId, req.tenantId, { label: 'User' });
+    if (await isOwnerUser(req.tenantId, user._id) && String(user._id) !== actingUserId) {
+      throw new ApiError(403, 'Tenant Admin profile is immutable and can only be managed by the Tenant Admin himself.');
+    }
     userId = user._id;
   }
 
@@ -87,15 +97,32 @@ const createStaff = asyncHandler(async (req, res) => {
 });
 
 const updateStaff = asyncHandler(async (req, res) => {
+  const actingUserId = String(req.user._id || req.user.id || '');
   const staff = await findTenantRecord(Staff, req.params.id, req.tenantId, { label: 'Staff' });
+  const existingUserId = staff.userId ? String(staff.userId) : '';
+  const targetIsOwner = existingUserId ? await isOwnerUser(req.tenantId, existingUserId) : false;
+
+  if (targetIsOwner && existingUserId !== actingUserId) {
+    throw new ApiError(403, 'Tenant Admin profile is immutable and can only be modified by the Tenant Admin himself.');
+  }
 
   if (req.body.userId !== undefined) {
+    if (targetIsOwner && String(req.body.userId || '') !== existingUserId) {
+      throw new ApiError(403, 'Tenant Admin user link cannot be modified or removed.');
+    }
     if (req.body.userId === null || req.body.userId === '') {
       staff.userId = null;
     } else {
       const user = await findTenantRecord(User, req.body.userId, req.tenantId, { label: 'User' });
+      if (await isOwnerUser(req.tenantId, user._id) && String(user._id) !== actingUserId) {
+        throw new ApiError(403, 'Cannot link a staff profile to the Tenant Admin user account.');
+      }
       staff.userId = user._id;
     }
+  }
+
+  if (targetIsOwner && req.body.isActive === false) {
+    throw new ApiError(403, 'Tenant Admin account cannot be deactivated from store workspace.');
   }
 
   const fields = ['name', 'phone', 'designation', 'joiningDate', 'salary', 'isActive'];
@@ -121,6 +148,9 @@ const updateStaff = asyncHandler(async (req, res) => {
 
 const deleteStaff = asyncHandler(async (req, res) => {
   const staff = await findTenantRecord(Staff, req.params.id, req.tenantId, { label: 'Staff' });
+  if (staff.userId && (await isOwnerUser(req.tenantId, staff.userId))) {
+    throw new ApiError(403, 'Tenant Admin profile cannot be deleted.');
+  }
   const assignedJobs = await ServiceJob.countDocuments({ tenantId: req.tenantId, assignedTo: staff._id });
   if (assignedJobs > 0) {
     throw new ApiError(409, 'Cannot delete staff assigned to service jobs.');

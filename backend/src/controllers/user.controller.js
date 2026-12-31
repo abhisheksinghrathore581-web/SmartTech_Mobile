@@ -18,7 +18,7 @@ const createUser = asyncHandler(async (req, res) => {
 });
 
 const updateUser = asyncHandler(async (req, res) => {
-  const user = await userService.updateUser(req.tenantId, req.params.id, req.body);
+  const user = await userService.updateUser(req.tenantId, req.params.id, req.body, req.user._id || req.user.id);
   return sendSuccess(res, { message: 'User updated successfully.', data: user });
 });
 
