@@ -1,4 +1,6 @@
+import { Link } from 'react-router-dom';
 import {
+  ArrowLeft,
   ArrowRight,
   Mail,
   Lock,
@@ -96,7 +98,9 @@ export function LoginScreen() {
 
         {/* Top Bar */}
         <div className="relative z-10 flex items-center justify-between gap-4">
-          <BrandLogo inverse />
+          <Link to="/" className="rounded-lg focus-visible:outline-none">
+            <BrandLogo inverse />
+          </Link>
           {statusBadge}
         </div>
 
@@ -146,9 +150,9 @@ export function LoginScreen() {
       <div className="lg:col-span-6 xl:col-span-5 min-h-dvh lg:min-h-0 lg:h-full lg:overflow-hidden flex flex-col justify-between bg-white px-5 py-5 sm:px-10 lg:px-12 xl:px-16">
         {/* Mobile Header (shown when left panel is hidden) */}
         <div className="flex items-center justify-between lg:justify-end gap-4">
-          <div className="lg:hidden">
+          <Link to="/" className="lg:hidden rounded-lg focus-visible:outline-none">
             <BrandLogo />
-          </div>
+          </Link>
           <button
             type="button"
             onClick={checkBackendHealth}
@@ -246,7 +250,13 @@ export function LoginScreen() {
 
         {/* Bottom Panel Footer */}
         <div className="text-[12px] text-slate-400 flex items-center justify-between pt-2">
-          <span>SmartTech Mobile ERP</span>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-slate-500 hover:text-[#2563EB] font-medium transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Project Overview</span>
+          </Link>
           <span>Authorized store staff only</span>
         </div>
       </div>

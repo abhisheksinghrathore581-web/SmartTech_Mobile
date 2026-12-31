@@ -3,6 +3,7 @@ import { ERPProvider, useERP } from './context/ERPContext';
 import { AppShell } from './components/layout/AppShell';
 import { SuperAdminShell } from './components/layout/SuperAdminShell';
 import { LoginScreen } from './components/auth/LoginScreen';
+import { LandingPage } from './modules/landing/LandingPage';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { ForbiddenPage } from './components/ui/ForbiddenPage';
@@ -142,13 +143,16 @@ function PublicLoginRoute() {
 
 function FallbackRedirect() {
   const { currentUser, defaultTenantPath } = useERP();
-  if (!currentUser) return <Navigate to="/login" replace />;
+  if (!currentUser) return <Navigate to="/" replace />;
   return <Navigate to={currentUser.isPlatformSuperAdmin ? '/sa/dashboard' : (defaultTenantPath || '/dashboard')} replace />;
 }
 
-function TenantIndexRedirect() {
-  const { defaultTenantPath } = useERP();
-  return <Navigate to={defaultTenantPath || '/profile'} replace />;
+function RootRoute() {
+  const { currentUser, defaultTenantPath } = useERP();
+  if (!currentUser) {
+    return <LandingPage />;
+  }
+  return <Navigate to={currentUser.isPlatformSuperAdmin ? '/sa/dashboard' : (defaultTenantPath || '/profile')} replace />;
 }
 
 function ERPWorkspace() {
@@ -157,6 +161,9 @@ function ERPWorkspace() {
   return (
     <>
       <Routes>
+        <Route path="/" element={<RootRoute />} />
+        <Route path="/overview" element={<LandingPage />} />
+        <Route path="/landing" element={<LandingPage />} />
         <Route path="/login" element={<PublicLoginRoute />} />
         <Route path="/403" element={<ForbiddenRoute />} />
         <Route path="/forbidden" element={<ForbiddenRoute />} />
@@ -173,7 +180,6 @@ function ERPWorkspace() {
 
         {/* Store Tenant Workspace */}
         <Route element={<ProtectedShell />}>
-          <Route index element={<TenantIndexRedirect />} />
           <Route path="/dashboard" element={<ModuleRoute moduleKey="dashboard" element={<DashboardPage />} />} />
           <Route path="/master-data" element={<ModuleRoute moduleKey="master_data" element={<MasterDataPage />} />} />
           <Route path="/purchases" element={<ModuleRoute moduleKey="purchases" element={<PurchasesPage />} />} />
