@@ -92,6 +92,18 @@ export function StaffPage() {
     [currentUser]
   );
 
+  const canReadStaff = canReadBackend('staff');
+  const canReadUsers = canReadBackend('user');
+  const canReadRoles = canReadBackend('role');
+  const canReadAuditLogs = canReadBackend('audit_log');
+
+  const canCreateStaff = hasPermission('staff', 'create');
+  const canEditStaff = hasPermission('staff', 'update');
+  const canDeleteStaff = hasPermission('staff', 'delete');
+  const canCreateRole = hasPermission('role', 'create');
+  const canEditRole = hasPermission('role', 'update');
+  const canDeleteRole = hasPermission('role', 'delete');
+
   const loadStaffModule = useCallback(async () => {
     setLoading(true);
     setLoadError('');
@@ -534,18 +546,6 @@ export function StaffPage() {
       },
     });
   };
-
-  const canReadStaff = canReadBackend('staff');
-  const canReadUsers = canReadBackend('user');
-  const canReadRoles = canReadBackend('role');
-  const canReadAuditLogs = canReadBackend('audit_log');
-
-  const canCreateStaff = hasPermission('staff', 'create');
-  const canEditStaff = hasPermission('staff', 'update');
-  const canDeleteStaff = hasPermission('staff', 'delete');
-  const canCreateRole = hasPermission('role', 'create');
-  const canEditRole = hasPermission('role', 'update');
-  const canDeleteRole = hasPermission('role', 'delete');
 
   const visibleTabs = useMemo(() => {
     const list = [];
