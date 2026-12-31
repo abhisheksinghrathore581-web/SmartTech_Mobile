@@ -6,7 +6,7 @@ const mongoose = require('mongoose');
 
 const env = require('./config/environment.config');
 const appConfig = require('./config/app.config');
-const { sendSuccess } = require('./utils/apiResponse.util');
+const { ApiError, sendSuccess } = require('./utils/apiResponse.util');
 const notFoundHandler = require('./middlewares/notFound.middleware');
 const errorHandler = require('./middlewares/error.middleware');
 
@@ -41,6 +41,38 @@ const app = express();
 
 app.use(helmet());
 app.use(cors(appConfig.corsOptions));
+app.options('*', cors(appConfig.corsOptions));
+app.use((req, _res, next) => {
+  if (appConfig.allowAllOrigins) {
+    return next();
+  }
+
+  // Keep platform health probes working when no Origin header is sent
+  if (req.path === `${appConfig.apiPrefix}/health` && !req.headers.origin) {
+    return next();
+  }
+
+  const originHeader = req.headers.origin;
+  if (originHeader) {
+    return appConfig.isOriginAllowed(originHeader)
+      ? next()
+      : next(new ApiError(403, 'Access denied. Requests are only accepted from the deployed frontend.'));
+  }
+
+  const refererHeader = req.headers.referer;
+  if (refererHeader) {
+    try {
+      const refererOrigin = new URL(refererHeader).origin;
+      if (appConfig.isOriginAllowed(refererOrigin)) {
+        return next();
+      }
+    } catch {
+      // invalid referer falls through to 403
+    }
+  }
+
+  return next(new ApiError(403, 'Access denied. Requests are only accepted from the deployed frontend.'));
+});
 app.use(express.json({ limit: appConfig.jsonLimit }));
 app.use(express.urlencoded({ extended: true, limit: appConfig.jsonLimit }));
 

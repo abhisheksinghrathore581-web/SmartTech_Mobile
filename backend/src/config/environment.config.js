@@ -4,6 +4,21 @@ const dotenv = require('dotenv');
 // Load backend/.env before reading process.env
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+const DEFAULT_CORS_ORIGIN = 'https://smart-tech-mobile.vercel.app';
+
+function normalizeCorsOrigin(rawCors) {
+  const raw = rawCors ? String(rawCors).trim() : '';
+  if (!raw) return DEFAULT_CORS_ORIGIN;
+  if (raw === '*') return '*';
+
+  const cleaned = raw
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  return cleaned.length > 0 ? cleaned.join(',') : DEFAULT_CORS_ORIGIN;
+}
+
 /**
  * Validate required environment configuration and return frozen config object.
  * Fails fast with a clear error message without leaking sensitive secret values.
@@ -45,7 +60,7 @@ function loadEnvironmentConfig() {
     mongoUri,
     jwtSecret,
     jwtExpiresIn,
-    corsOrigin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.trim() : '*'
+    corsOrigin: normalizeCorsOrigin(process.env.CORS_ORIGIN)
   });
 }
 

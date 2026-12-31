@@ -17,6 +17,7 @@ PORT=5000
 MONGO_URI=mongodb://127.0.0.1:27017/smarttech_erp
 JWT_SECRET=<secure-random-secret>
 JWT_EXPIRES_IN=1d
+CORS_ORIGIN=https://smart-tech-mobile.vercel.app
 ```
 
 - `backend/.env` is excluded from Git via the root `.gitignore` (`.env` and `**/.env`).
