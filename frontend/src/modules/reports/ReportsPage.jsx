@@ -3,7 +3,7 @@ import { Download, RefreshCw, FileText, IndianRupee, RotateCcw, TrendingUp, Arro
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { useERP } from '../../context/ERPContext';
 import { api } from '../../services/api';
-import { formatDate, formatINR, exportToCSV, round2 } from '../../utils/format';
+import { formatDate, formatINR, formatMonthTooltipLabel, exportToCSV, round2 } from '../../utils/format';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatCard } from '../../components/ui/StatCard';
 import { SkeletonBlock } from '../../components/ui/Skeleton';
@@ -374,6 +374,8 @@ export function ReportsPage() {
                     <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fontSize: 11.5, fill: '#64748B' }} axisLine={false} tickLine={false} tickFormatter={(v) => `₹${Math.round(v / 1000)}k`} />
                     <Tooltip
+                      cursor={{ fill: 'rgba(15, 23, 42, 0.04)' }}
+                      labelFormatter={formatMonthTooltipLabel}
                       contentStyle={{
                         backgroundColor: '#FFFFFF',
                         border: '1px solid #E2E8F0',

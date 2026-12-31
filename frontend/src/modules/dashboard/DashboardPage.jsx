@@ -23,7 +23,7 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { useERP } from '../../context/ERPContext';
-import { formatDate, formatINR } from '../../utils/format';
+import { formatDate, formatINR, formatMonthTooltipLabel } from '../../utils/format';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatCard } from '../../components/ui/StatCard';
 import { StatusText } from '../../components/ui/StatusText';
@@ -323,6 +323,8 @@ export function DashboardPage() {
                     tickFormatter={(v) => `₹${v >= 100000 ? `${(v / 100000).toFixed(1)}L` : `${Math.round(v / 1000)}k`}`}
                   />
                   <Tooltip
+                    cursor={{ fill: 'rgba(15, 23, 42, 0.04)' }}
+                    labelFormatter={formatMonthTooltipLabel}
                     formatter={(val) => formatINR(val)}
                     contentStyle={{
                       backgroundColor: '#FFFFFF',

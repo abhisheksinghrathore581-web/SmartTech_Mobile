@@ -50,6 +50,24 @@ export function formatDate(isoDate) {
   });
 }
 
+/**
+ * Format Recharts monthly trend tooltip headers using full month name and 4-digit year.
+ */
+export function formatMonthTooltipLabel(label, payload) {
+  const key = payload?.[0]?.payload?.key;
+  if (key && /^\d{4}-\d{2}$/.test(key)) {
+    const d = new Date(`${key}-01T00:00:00Z`);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleDateString('en-IN', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+    }
+  }
+  return label;
+}
+
 export function formatDateTime(isoDate) {
   if (!isoDate) return '-';
   const d = new Date(isoDate);
