@@ -55,6 +55,9 @@ export function getModulePath(moduleKey, intent = null) {
 export function getModuleKeyFromPath(pathname = '') {
   const clean = String(pathname).toLowerCase().replace(/\/+$/, '') || '/';
   if (clean === '/' || clean === '/login') return 'dashboard';
+  if (clean === '/403' || clean === '/forbidden' || clean === '/sa/403' || clean === '/sa/forbidden') {
+    return 'forbidden';
+  }
   if (clean === '/sa/dashboard') return 'sa_dashboard';
   if (clean === '/sa/tenants') return 'sa_tenants';
   if (clean === '/sa/profile') return 'sa_profile';

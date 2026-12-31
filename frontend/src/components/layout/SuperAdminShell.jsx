@@ -19,7 +19,7 @@ const SA_NAV_ITEMS = [
   { path: '/sa/tenants', label: 'Tenant Management', icon: Building2 },
 ];
 
-export function SuperAdminShell() {
+export function SuperAdminShell({ children }) {
   const { currentUser, logout, routerNavigate } = useERP();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
@@ -33,11 +33,14 @@ export function SuperAdminShell() {
     }
   }, [location.pathname]);
 
-  const breadcrumbLabel = location.pathname.startsWith('/sa/tenants')
-    ? 'Tenant Management'
-    : location.pathname.startsWith('/sa/profile')
-      ? 'My Profile'
-      : 'Dashboard';
+  const breadcrumbLabel =
+    location.pathname.endsWith('/403') || location.pathname.endsWith('/forbidden')
+      ? '403 Forbidden'
+      : location.pathname.startsWith('/sa/tenants')
+        ? 'Tenant Management'
+        : location.pathname.startsWith('/sa/profile')
+          ? 'My Profile'
+          : 'Dashboard';
 
   useEffect(() => {
     if (!mobileOpen && !userMenuOpen) return;
@@ -268,7 +271,7 @@ export function SuperAdminShell() {
         <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto no-scrollbar">
           <main className="w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
             <div key={location.pathname} className="erp-page-enter">
-              <Outlet />
+              {children || <Outlet />}
             </div>
           </main>
         </div>

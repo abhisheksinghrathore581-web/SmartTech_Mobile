@@ -58,9 +58,16 @@ export function AppShell({ children }) {
   const tenantState = currentUser?.tenant?.state || dashboardData?.tenant?.state || state.settings.city;
 
   const visibleNav = NAV_ITEMS.filter((item) => can(item.key, 'view'));
+  const extraNavLabels = {
+    profile: 'My Profile',
+    forbidden: '403 Forbidden',
+    sa_dashboard: 'Platform Console',
+    sa_tenants: 'Platform Console',
+    sa_profile: 'Platform Console',
+  };
   const currentNav =
     NAV_ITEMS.find((i) => i.key === activeModule) ||
-    (activeModule === 'profile' ? { key: 'profile', label: 'My Profile' } : NAV_ITEMS[0]);
+    (extraNavLabels[activeModule] ? { key: activeModule, label: extraNavLabels[activeModule] } : NAV_ITEMS[0]);
 
   useEffect(() => {
     if (!mobileOpen && !userMenuOpen) return;

@@ -1,10 +1,11 @@
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { ERPProvider, useERP } from './context/ERPContext';
 import { AppShell } from './components/layout/AppShell';
 import { SuperAdminShell } from './components/layout/SuperAdminShell';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { ConfirmDialog } from './components/ui/ConfirmDialog';
+import { ForbiddenPage } from './components/ui/ForbiddenPage';
 import { DashboardPage } from './modules/dashboard/DashboardPage';
 import { MasterDataPage } from './modules/masterData/MasterDataPage';
 import { PurchasesPage } from './modules/purchases/PurchasesPage';
@@ -20,20 +21,64 @@ import { PlatformDashboardPage } from './modules/superAdmin/PlatformDashboardPag
 import { TenantManagementPage } from './modules/superAdmin/TenantManagementPage';
 
 function ModuleRoute({ moduleKey, element }) {
-  const { currentUser, can } = useERP();
+  const { can } = useERP();
 
   if (!can(moduleKey, 'view')) {
-    return (
-      <div className="bg-white border border-slate-200 rounded-lg p-10 text-center">
-        <h2 className="text-[16px] font-semibold text-slate-900">Access Restricted</h2>
-        <p className="text-[13px] text-slate-500 mt-1">
-          Your role ({currentUser?.role}) does not have permission to view this module.
-        </p>
-      </div>
-    );
+    return <ForbiddenPage moduleKey={moduleKey} action="view" />;
   }
 
   return element;
+}
+
+function SubIntentRoute({ moduleKey, paramKey, matchValue, action, requiredPermission, element }) {
+  const params = useParams();
+  const { can, hasPermission } = useERP();
+
+  if (!can(moduleKey, 'view')) {
+    return <ForbiddenPage moduleKey={moduleKey} action="view" />;
+  }
+
+  const paramValue = String(params?.[paramKey] || '').toLowerCase();
+  if (paramValue === matchValue) {
+    if (requiredPermission) {
+      const [resource, permAction] = requiredPermission.split(':');
+      if (!hasPermission(resource, permAction)) {
+        return (
+          <ForbiddenPage
+            moduleKey={resource === 'imei' ? 'imei' : moduleKey}
+            action={permAction}
+            requiredAccess={requiredPermission}
+          />
+        );
+      }
+    } else if (action && !can(moduleKey, action)) {
+      return <ForbiddenPage moduleKey={moduleKey} action={action} />;
+    }
+  }
+
+  return element;
+}
+
+function ForbiddenRoute() {
+  const { currentUser } = useERP();
+
+  if (!currentUser) {
+    return <ForbiddenPage standalone />;
+  }
+
+  if (currentUser.isPlatformSuperAdmin) {
+    return (
+      <SuperAdminShell>
+        <ForbiddenPage />
+      </SuperAdminShell>
+    );
+  }
+
+  return (
+    <AppShell>
+      <ForbiddenPage />
+    </AppShell>
+  );
 }
 
 function ProtectedShell() {
@@ -52,7 +97,7 @@ function ProtectedShell() {
 }
 
 function SuperAdminProtectedShell() {
-  const { currentUser, defaultTenantPath } = useERP();
+  const { currentUser } = useERP();
   const location = useLocation();
 
   if (!currentUser) {
@@ -60,7 +105,16 @@ function SuperAdminProtectedShell() {
   }
 
   if (!currentUser.isPlatformSuperAdmin) {
-    return <Navigate to={defaultTenantPath || '/dashboard'} replace />;
+    return (
+      <AppShell>
+        <ForbiddenPage
+          moduleKey="sa_dashboard"
+          title="Platform Console Access Denied"
+          description="The Super Admin portal is restricted to platform administrators. Your store account does not have permission to access platform-level management."
+          requiredAccess="Platform Super Admin"
+        />
+      </AppShell>
+    );
   }
 
   return <SuperAdminShell />;
@@ -104,6 +158,8 @@ function ERPWorkspace() {
     <>
       <Routes>
         <Route path="/login" element={<PublicLoginRoute />} />
+        <Route path="/403" element={<ForbiddenRoute />} />
+        <Route path="/forbidden" element={<ForbiddenRoute />} />
 
         {/* Platform Super Admin Portal */}
         <Route path="/sa" element={<SuperAdminProtectedShell />}>
@@ -111,6 +167,8 @@ function ERPWorkspace() {
           <Route path="dashboard" element={<PlatformDashboardPage />} />
           <Route path="tenants" element={<TenantManagementPage />} />
           <Route path="profile" element={<ProfilePage />} />
+          <Route path="403" element={<ForbiddenPage />} />
+          <Route path="forbidden" element={<ForbiddenPage />} />
         </Route>
 
         {/* Store Tenant Workspace */}
@@ -119,11 +177,46 @@ function ERPWorkspace() {
           <Route path="/dashboard" element={<ModuleRoute moduleKey="dashboard" element={<DashboardPage />} />} />
           <Route path="/master-data" element={<ModuleRoute moduleKey="master_data" element={<MasterDataPage />} />} />
           <Route path="/purchases" element={<ModuleRoute moduleKey="purchases" element={<PurchasesPage />} />} />
-          <Route path="/purchases/:action" element={<ModuleRoute moduleKey="purchases" element={<PurchasesPage />} />} />
+          <Route
+            path="/purchases/:action"
+            element={
+              <SubIntentRoute
+                moduleKey="purchases"
+                paramKey="action"
+                matchValue="new"
+                action="create"
+                requiredPermission="purchase:create"
+                element={<PurchasesPage />}
+              />
+            }
+          />
           <Route path="/inventory" element={<ModuleRoute moduleKey="inventory" element={<InventoryPage />} />} />
-          <Route path="/inventory/:tab" element={<ModuleRoute moduleKey="inventory" element={<InventoryPage />} />} />
+          <Route
+            path="/inventory/:tab"
+            element={
+              <SubIntentRoute
+                moduleKey="inventory"
+                paramKey="tab"
+                matchValue="imei"
+                requiredPermission="imei:read"
+                element={<InventoryPage />}
+              />
+            }
+          />
           <Route path="/sales" element={<ModuleRoute moduleKey="sales" element={<SalesPage />} />} />
-          <Route path="/sales/:param" element={<ModuleRoute moduleKey="sales" element={<SalesPage />} />} />
+          <Route
+            path="/sales/:param"
+            element={
+              <SubIntentRoute
+                moduleKey="sales"
+                paramKey="param"
+                matchValue="new"
+                action="create"
+                requiredPermission="sales:create"
+                element={<SalesPage />}
+              />
+            }
+          />
           <Route path="/warranty" element={<ModuleRoute moduleKey="warranty" element={<WarrantyPage />} />} />
           <Route path="/accounts" element={<ModuleRoute moduleKey="accounts" element={<AccountsPage />} />} />
           <Route path="/reports" element={<ModuleRoute moduleKey="reports" element={<ReportsPage />} />} />
